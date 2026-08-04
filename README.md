@@ -15,19 +15,20 @@ the eval dataset as a *data supply problem*: mine what already happened.
 > calls a paid API: Phase 1 needs no model at all, and Phase 2 runs `embeddinggemma` and
 > `nemotron-3-nano:4b` through a loopback Ollama.
 
-## Status: Phases 1 through 4 complete — the loop closes
+## Status: Phases 1 through 5 complete — the loop runs unattended
 
-**889 tests with no services and no network required.** With PostgreSQL and Ollama
-reachable the suite is 975 — the extra 86 are the four store contracts run against a real
+**956 tests with no services and no network required.** With PostgreSQL and Ollama
+reachable the suite is 1048 — the extra 92 are the five store contracts run against a real
 database and the embedder, judge, labeller, clustering and eval tests run against real
 local models. Same test bodies, so nothing can drift.
 
 ```bash
-uv run pytest -q                    # 889 passed, 86 skipped
-bash scripts/acceptance_phase1.sh   # ingestion, against PostgreSQL 16
-bash scripts/acceptance_phase2.sh   # classification, against PostgreSQL and Ollama
-bash scripts/acceptance_phase3.sh   # labelling, against PostgreSQL and Ollama
-bash scripts/acceptance_phase4.sh   # evaluation, against PostgreSQL and Ollama
+uv run pytest -q                    # 956 passed, 92 skipped
+bash scripts/acceptance_phase1.sh   # ingestion
+bash scripts/acceptance_phase2.sh   # classification
+bash scripts/acceptance_phase3.sh   # labelling
+bash scripts/acceptance_phase4.sh   # evaluation and regressions
+bash scripts/acceptance_phase5.sh   # curation, dashboard and the nightly job
 ```
 
 | Phase | What it does | Status |
@@ -36,10 +37,15 @@ bash scripts/acceptance_phase4.sh   # evaluation, against PostgreSQL and Ollama
 | 2 | The interaction classifier: clustering, edge cases, quality, difficulty | **Done** — [evidence](docs/PHASE_2_EVIDENCE.md) |
 | 3 | The auto-labeling pipeline: golden answers, labels, confidence routing, dedup | **Done** — [evidence](docs/PHASE_3_EVIDENCE.md) |
 | 4 | The eval runner: scoring, regression detection, growth and freshness | **Done** — [evidence](docs/PHASE_4_EVIDENCE.md) |
-| 5–6 | Curation dashboard, demo | Not built |
+| 5 | Curation: review queue, dashboard, agreement, nightly schedule | **Done** — [evidence](docs/PHASE_5_EVIDENCE.md) |
+| 6 | Demo recording and narrative | Not built — that one's a camera, not code |
 
-Production logs now go in one end and a runnable, self-checking eval dataset comes out the
-other.
+Production logs go in one end, a runnable self-checking eval dataset comes out the other,
+and one command runs the whole thing unattended:
+
+```bash
+python -m evalmine.pipeline.nightly --jsonl /var/log/llm/traffic.jsonl
+```
 
 Requirement-by-requirement status is in
 [`docs/PROJECT_GUIDE_MATRIX.md`](docs/PROJECT_GUIDE_MATRIX.md).
@@ -259,6 +265,47 @@ Assertions now come from the overlap between the question and its answer (`payme
 Written up in [`docs/DECISIONS.md`](docs/DECISIONS.md) D29, with the Phase 3 evidence
 corrected.
 
+## What Phase 5 does
+
+The human-in-the-loop layer, and the thing that runs it every night.
+
+```
+review queue ──► CurationService ──► approve / edit / reject / annotate
+                       │                        │
+                       │                 case updated + review appended
+                       ▼                        (attributed, append-only)
+              agreement + throughput      Streamlit dashboard
+```
+
+**Nothing is decided anonymously**, enforced three times over — `Review` refuses to
+construct without a reviewer, the SQL has `CHECK (reviewer <> '')`, and every action button
+is disabled until you type a name. Each covers a different way the rule erodes.
+
+**Agreement is Cohen's κ, next to the raw percentage.** On real overlapping reviews the
+acceptance run gets raw **0.67** against κ **0.50** — half the apparent agreement was what
+chance would have produced anyway. When two reviewers show no variance at all, κ is
+reported as *undefined with a reason* rather than 1.0; a perfect score there would flatter
+precisely the case where nothing has been demonstrated.
+
+**The dashboard is tested by clicking it.** 21 tests drive the real Streamlit app through
+`AppTest` — approving through the UI is asserted to change the stored case, and a typed note
+is asserted to reach the recorded review. No browser, no service.
+
+### The nightly job, run twice
+
+```
+nightly (seed 20260804)
+  ingested 2393 new (107 already seen) | classified 100 | labelled 25 new (0 already done)
+
+nightly (seed 20260804)
+  ingested 0 new (2500 already seen) | classified 100 | labelled 0 new (25 already done)
+```
+
+Every stage idempotent, so a second night adds nothing. It is a one-shot process rather than
+a cron daemon in a container: a schedule cannot be verified without waiting for the clock,
+so the acceptance run executes the job directly instead. Cron, systemd-timer and Compose
+forms are in [`docs/SCHEDULING.md`](docs/SCHEDULING.md).
+
 ## Try it
 
 ```bash
@@ -294,6 +341,10 @@ uv run evalmine eval --target ollama:nemotron-3-nano:4b --compare
 uv run evalmine eval --target ollama:phi4-mini
 uv run evalmine regressions
 uv run evalmine growth
+
+# Phase 5: run the whole pipeline unattended, then curate what it was unsure about
+python -m evalmine.pipeline.nightly --jsonl var/traffic/traffic.jsonl
+uv run --extra dashboard streamlit run evalmine/curation/app.py
 ```
 
 Every classification step also has a deterministic offline stand-in, which is what the
@@ -347,6 +398,7 @@ corrected rather than the code softened, are in [`docs/DECISIONS.md`](docs/DECIS
 | `evalmine/classify/` | clustering, naming, anomalies, difficulty, orchestration |
 | `evalmine/labeling/` | golden answers, labels, consistency gate, dedup, coverage |
 | `evalmine/evaluate/` | targets, scoring, runner, regression detection, growth |
+| `evalmine/curation/` | review actions, agreement, throughput, the dashboard |
 | `evalmine/redaction/` | rule set, detector protocol, redaction engine |
 | `evalmine/adapters/` | JSONL, OTLP/JSON, DB-API sources |
 | `evalmine/store/` | repository protocol, in-memory and PostgreSQL implementations |

@@ -55,6 +55,15 @@ class EvalCaseRepository(Protocol):
         """Store a case. ``False`` if its ``case_id`` is already held."""
         ...
 
+    def update(self, case: EvalCase) -> bool:
+        """Replace a stored case. ``False`` if it is not there.
+
+        Deliberately distinct from ``add``, which is first-write-wins. Curation
+        is the one place a stored case is *meant* to change, and giving that its
+        own verb keeps the idempotency guarantee intact everywhere else.
+        """
+        ...
+
     def get(self, case_id: str) -> EvalCase | None:
         ...
 
