@@ -3,11 +3,15 @@ name = "eval-dataset-miner"
 version = "0.1.0"
 description = "Mines production LLM logs into a growing, production-representative eval dataset."
 requires-python = ">=3.11"
-# The ingestion layer is deliberately dependency-free. Everything in Phase 1 —
-# schema, redaction, adapters, sampling, dedup — runs on the standard library, so
-# the test suite needs no virtualenv and no network. PostgreSQL is the one
-# optional extra, because it is a service rather than a library.
-dependencies = []
+# The ingestion layer is standard library only: schema, redaction, adapters,
+# sampling and dedup need no third-party code. Phase 2 adds clustering, which
+# genuinely needs numeric code: HDBSCAN ships inside scikit-learn >= 1.3, so one
+# package covers it and no separate `hdbscan` dependency is required. Ollama is
+# reached over stdlib urllib, so there is no HTTP client dependency either.
+dependencies = [
+    "numpy>=1.26,<3",
+    "scikit-learn>=1.3,<2",
+]
 
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.1,<4"]
@@ -28,3 +32,4 @@ packages = ["evalmine"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers"
+markers = ["ollama: needs a reachable Ollama service"]

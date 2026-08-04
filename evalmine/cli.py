@@ -82,6 +82,32 @@ def build_parser() -> argparse.ArgumentParser:
     sample_parser.add_argument("--out", type=Path, help="write the sample as JSONL")
 
     subparsers.add_parser("stats", help="describe the stored corpus")
+
+    classify_parser = subparsers.add_parser(
+        "classify", help="cluster, judge and label a sample of the corpus"
+    )
+    classify_parser.add_argument("--size", type=int, default=200)
+    classify_parser.add_argument("--seed", type=int, default=1)
+    classify_parser.add_argument(
+        "--mode", choices=[mode.value for mode in SamplingMode], default="signal_boosted"
+    )
+    classify_parser.add_argument(
+        "--embedder",
+        choices=("fixture", "ollama"),
+        default="ollama",
+        help="fixture is deterministic and needs no service; ollama is the real path",
+    )
+    classify_parser.add_argument("--judge", choices=("fixture", "ollama"), default="ollama")
+    classify_parser.add_argument(
+        "--adjudicate",
+        action="store_true",
+        help="let the model settle difficulty for the ambiguous middle band",
+    )
+    classify_parser.add_argument("--min-cluster-size", type=int, default=15)
+    classify_parser.add_argument("--out", type=Path, help="write annotations as JSONL")
+
+    runs_parser = subparsers.add_parser("runs", help="show a stored classification run")
+    runs_parser.add_argument("--run-id", help="defaults to the most recent run")
     return parser
 
 
@@ -96,6 +122,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _ingest(args)
         if args.command == "sample":
             return _sample(args)
+        if args.command == "classify":
+            return _classify(args)
+        if args.command == "runs":
+            return _runs(args)
         return _stats(args)
     except UsageError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -177,6 +207,148 @@ def _sample(args) -> int:
 def _stats(args) -> int:
     print(render_stats(_repository(args).stats()))
     return 0
+
+
+def _annotations(args):
+    from evalmine.store.annotations_postgres import PostgresAnnotationRepository
+
+    if not args.dsn:
+        raise UsageError(f"this command needs a log store; pass --dsn or set ${DSN_ENV}")
+    return PostgresAnnotationRepository(args.dsn)
+
+
+def _classify(args) -> int:
+    from evalmine.classify.clustering import ClusteringConfig
+    from evalmine.classify.difficulty import FixtureAdjudicator, OllamaAdjudicator
+    from evalmine.classify.pipeline import ClassifyPipeline, cluster_table
+    from evalmine.embedding.fixture import HashingEmbedder
+    from evalmine.embedding.ollama import OllamaEmbedder
+    from evalmine.judge.fixture import FixtureJudge
+    from evalmine.judge.ollama import OllamaJudge
+
+    logs = _repository(args).query()
+    if not logs:
+        raise UsageError("the corpus is empty; run `evalmine ingest` first")
+
+    plan = SamplingPlan(mode=SamplingMode(args.mode), size=args.size, seed=args.seed)
+    selected = sample([stored.log for stored in logs], plan)
+
+    embedder = HashingEmbedder() if args.embedder == "fixture" else OllamaEmbedder()
+    judge = FixtureJudge() if args.judge == "fixture" else OllamaJudge()
+    adjudicator = None
+    if args.adjudicate:
+        adjudicator = FixtureAdjudicator() if args.judge == "fixture" else OllamaAdjudicator()
+
+    annotations_store = _annotations(args)
+    pipeline = ClassifyPipeline(
+        annotations_store,
+        embedder=embedder,
+        judge=judge,
+        adjudicator=adjudicator,
+        clustering=ClusteringConfig(min_cluster_size=args.min_cluster_size),
+    )
+    report = pipeline.classify(selected, seed=args.seed, sampling_mode=args.mode)
+
+    print(render_classify(report))
+    print("  clusters")
+    print(cluster_table(annotations_store.clusters(report.run_id)))
+    print(render_run(annotations_store.summarise(report.run_id)))
+
+    if args.out:
+        _write_annotations(args.out, annotations_store.annotations(report.run_id))
+        print(f"wrote {report.classified} annotations to {args.out}")
+
+    # A run that classified records but could not judge a single one is a
+    # failure, however calmly it reported itself.
+    return 1 if report.classified and report.judged == 0 else 0
+
+
+def _runs(args) -> int:
+    store = _annotations(args)
+    run = store.get_run(args.run_id) if args.run_id else store.latest_run()
+    if run is None:
+        raise UsageError("no classification run found; run `evalmine classify` first")
+    from evalmine.classify.pipeline import cluster_table
+
+    print(f"run {run.run_id}  {run.created_at:%Y-%m-%d %H:%M}")
+    print(f"  embedder      {run.embedder}")
+    print(f"  judge         {run.judge} ({run.prompt_version})")
+    print(f"  sample        {run.sample_size} via {run.sampling_mode}, seed {run.seed}")
+    print("  clusters")
+    print(cluster_table(store.clusters(run.run_id)))
+    print(render_run(store.summarise(run.run_id)))
+    return 0
+
+
+def _write_annotations(path: Path, annotations) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(
+            json.dumps(
+                {
+                    "log_id": annotation.log_id,
+                    "run_id": annotation.run_id,
+                    "cluster_id": annotation.cluster_id,
+                    "cluster_probability": round(annotation.cluster_probability, 4),
+                    "difficulty": annotation.difficulty.value,
+                    "difficulty_source": annotation.difficulty_source.value,
+                    "anomalies": [kind.value for kind in annotation.anomalies],
+                    "polarity": annotation.polarity.value,
+                    "quality": (
+                        {
+                            "score": annotation.quality.score,
+                            "helpful": annotation.quality.helpful,
+                            "accurate": annotation.quality.accurate,
+                            "complete": annotation.quality.complete,
+                            "rationale": annotation.quality.rationale,
+                        }
+                        if annotation.quality
+                        else None
+                    ),
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+            for annotation in annotations
+        ),
+        encoding="utf-8",
+    )
+
+
+def render_classify(report) -> str:
+    lines = [
+        f"classify  run {report.run_id}",
+        f"  classified    {report.classified}",
+        f"  clusters      {report.clusters} ({report.noise} novel)",
+        f"  edge cases    {report.edge_cases}",
+        f"  adversarial   {report.adversarial}",
+        f"  judged        {report.judged} "
+        f"({report.cache_hits} from cache, {report.inference_calls} inference calls, "
+        f"{report.judge_failures} failed)",
+    ]
+    if report.failures:
+        lines.append("  sample of judge failures:")
+        for failure in report.failures[:5]:
+            lines.append(f"    {failure.log_id[:12]}…: {failure.reason}")
+    return "\n".join(lines)
+
+
+def render_run(summary) -> str:
+    lines = [
+        f"  annotated     {summary.annotated} "
+        f"({summary.judged} judged, {summary.edge_cases} edge cases)",
+    ]
+    for title, rows in (
+        ("by difficulty", summary.by_difficulty),
+        ("by polarity", summary.by_polarity),
+        ("by anomaly", summary.by_anomaly),
+    ):
+        if not rows:
+            continue
+        lines.append(f"  {title}")
+        for name, count in rows:
+            lines.append(f"    {name:<20} {count:>6}  {_share(count, summary.annotated)}")
+    return "\n".join(lines)
 
 
 def render_report(report: IngestReport, *, policy_id: str) -> str:
