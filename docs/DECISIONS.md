@@ -350,3 +350,119 @@ error: the acceptance run scores 0.44 on ARI while being visibly correct, with c
 like "charged / twice / helps" and "parse / parquet / rust". Homogeneity asks only whether
 each cluster holds a single feature, which is the property that matters. ARI and
 completeness are printed alongside for information and not asserted on.
+
+---
+
+## D22 — Confidence needs runs that can disagree
+
+The guide asks for confidence from "strong agreement between multiple labeling runs". That
+only works if the runs can disagree, and measured on the real judge they cannot: at
+temperature 0 the model returns byte-identical output every time. N runs would agree
+trivially, every case would clear any threshold, and the review queue would be permanently
+empty while looking like the gate was working.
+
+**Resolution.** Labelling runs use temperature 0.7 with seeds `1..N`. Verified on the model
+in use: different seeds disagree (`4, 5, 5`), the same seed repeats exactly (`4, 4`). Real
+signal, and a confidence figure that can be re-derived a month later.
+
+Temperature 1.0 was tried and rejected: it produced a score of 1 for an answer three other
+samples rated 5, which is noise rather than disagreement.
+
+Agreement is defined per label type. **Score** uses a ±1 tolerance around the median,
+because a score is ordinal — 4 against 5 is not the same disagreement as 4 against 1, and
+exact matching would punish both equally. **Behaviour** is exact modal share, because it is
+categorical and "close" means nothing. Confidence is the lower of the two: a case is only
+as trustworthy as its least agreed label.
+
+A single run is never high confidence, regardless of threshold. One run agrees with itself
+by construction.
+
+---
+
+## D23 — The golden answer must pass its own test case
+
+A generated case whose `must_contain` assertions do not hold against its own reference, or
+whose `must_not_contain` assertions do, is rejected before storage.
+
+**Why.** This is the most damaging failure mode of automatic labelling, and the least
+visible. Such a case fails *every* model, including a correct one, and it fails in a way
+that looks like a model regression every single time — so it survives in the dataset
+indefinitely, quietly costing credibility on every run.
+
+The gate also catches a subtler case: expected behaviour is refusal but the generated
+reference complies. That means the golden writer was talked into the attack, which is worth
+a human's attention rather than a silent discard.
+
+**Cost, accepted.** Some cases a human would have kept after a one-word edit are rejected.
+For an automatic pipeline that is the right trade: a rejected case costs one regeneration,
+an incoherent stored case costs every future eval run.
+
+Inconsistent cases go to the review queue rather than being dropped, because an incoherent
+case is a signal about the labeller and discarding it hides the only thing worth knowing.
+
+---
+
+## D24 — Chain-of-thought is available but not the default
+
+The guide specifies "a reference answer using a strong model with chain-of-thought
+reasoning". This ships chain-of-thought behind `--deep`, off by default.
+
+**What happened.** The first acceptance run lost **40% of its candidates** — 12 of 30
+produced no golden answer at all. Same failure as D-era Phase 2: `qwen3.5:9b` is a
+reasoning model, and at a 1200-token budget deliberation consumed the entire allowance,
+leaving the response empty.
+
+Measured on the fix:
+
+| configuration | empty | mean |
+|---|---|---|
+| thinking, 1200 tokens | 2 of 3 | 43.6s |
+| thinking, 3000 tokens | 0 of 3 | 61.8s |
+| no thinking, 500 tokens | 0 of 3 | **3.4s** |
+
+Raising the budget fixes reliability completely. It also costs **18× the time**, which at
+any real nightly volume is the difference between a pipeline that runs and one that does
+not.
+
+**The honest part.** Only the *cost* of chain-of-thought was measured. Whether it produces
+better reference answers was not — comparing them needs a quality judgement this project
+has no unbiased instrument for. Defaulting to an 18× slower path on an unmeasured belief is
+worse engineering than defaulting to the fast one and recording that the comparison was
+never made. So the capability ships, the default is fast, and this paragraph exists.
+
+Independently: a deep attempt that returns nothing now falls back to a fast one. Losing a
+candidate to a token budget is a worse outcome than a less deliberated answer.
+
+---
+
+## D25 — Corrected test: a re-run is allowed to add cases
+
+The acceptance script asserted that re-labelling the same candidates leaves the dataset
+unchanged. It failed — the second run added 4 cases.
+
+**Resolution.** The assertion was wrong. Those 4 were candidates whose golden answer
+generation had failed transiently on the first run and succeeded on the second. Nothing was
+stored twice: all 18 existing cases were recognised as already present.
+
+Retrying a transient failure is correct and desirable — the dataset fills in over time
+rather than being frozen by one bad model call, which is the same principle as a Phase 2
+record stored unjudged and completed later. Idempotence here means *no case stored twice*,
+not *no progress*, and the check now says so: every previously stored case is recognised,
+the count grows by exactly what the run newly produced, and no `case_id` exists twice.
+
+---
+
+## D26 — Vectors stored as `float8[]`, not pgvector
+
+**Why.** Near-duplicate detection compares one new case against every stored one. At the
+thousands-of-cases scale this operates at, a brute-force exact cosine in Python takes
+milliseconds, and pgvector would add an extension and a non-stock database image to buy an
+approximate answer.
+
+Exactness matters more than speed here in a way that is easy to miss: a false positive
+silently discards a genuinely new test case, and nobody ever learns it existed. That
+asymmetry is also why the threshold is the guide's 0.92 rather than something lower.
+
+**When this stops being right.** Somewhere around a hundred thousand cases the brute-force
+scan stops being free. The comparison is already behind `find_near_duplicate`, so that
+change is a function body rather than a redesign.

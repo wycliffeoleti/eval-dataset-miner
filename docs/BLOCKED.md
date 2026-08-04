@@ -1,6 +1,6 @@
 # Blocked
 
-Nothing is blocked. Phases 1 and 2 are complete and all four exit criteria pass.
+Nothing is blocked. Phases 1, 2 and 3 are complete and all six exit criteria pass.
 
 ## Things that would need authorisation before anyone starts them
 
@@ -42,6 +42,24 @@ These are honest gaps, not blockers.
 - **91% of the generated corpus classifies as `simple`.** A property of the templates, not
   of the estimator; real traffic would spread wider. Flagged because it is the one number
   in the Phase 2 evidence that flatters the system.
+- **Chain-of-thought golden answers are opt-in, and unmeasured.** `--deep` works and is
+  reliable, but costs 18x. Whether it produces *better* reference answers was never
+  measured — only what it costs (D24). Deciding that properly needs a quality instrument
+  this project does not have.
+- **No source-of-truth verification.** The guide's "verify against source data if
+  available" has no source data available here. The field is tri-state so `null` means
+  not checked, and the acceptance run asserts nothing claims otherwise.
+- **47% of labelled cases go to review.** The gates are strict by design, but a queue that
+  is half the dataset is a real operational cost. Five of fourteen in the live run were
+  rubric-only cases whose assertions cannot be verified — arguably the labeller should not
+  propose assertions for a subjective task at all.
+- **The labeller and the Phase 2 judge are the same 4B model.** The golden answer comes
+  from a different one, so a case is not graded purely against itself, but labels and
+  quality scores share an instrument. Every verdict and case records the model that
+  produced it, so a later re-run with a different judge is unambiguous.
+- **Adversarial labelling is untested at small sample sizes.** A 30-case sample contained
+  no adversarial prompts, so the acceptance run reported that it had nothing to check
+  rather than passing quietly. The rule is covered by unit tests.
 - **Clustering needs a few hundred records to be meaningful.** Below roughly twice the
   projection width, PCA is skipped and HDBSCAN is clustering raw high-dimensional vectors,
   which is the configuration that collapsed (D16). Small samples are honest but coarse.

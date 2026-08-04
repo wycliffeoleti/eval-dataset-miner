@@ -10,22 +10,22 @@ when its exit criterion — a command with an exit code — passes, not when it 
 |---|---|---|---|
 | 1 | Log schema, source adapters, PII redaction, dedup, log store, sampling strategies | `uv run pytest tests/phase1 -q` **and** `scripts/acceptance_phase1.sh` | **Done** — [evidence](PHASE_1_EVIDENCE.md) |
 | 2 | Embedding + HDBSCAN clustering, outlier detection, LLM-as-judge quality scoring, difficulty estimator | `uv run pytest tests/phase2 -q` **and** `scripts/acceptance_phase2.sh` | **Done** — [evidence](PHASE_2_EVIDENCE.md) |
-| 3 | Golden answers, multi-dimensional labels, confidence routing, near-duplicate dedup against existing eval cases | not started | — |
+| 3 | Golden answers, multi-dimensional labels, confidence routing, near-duplicate dedup against existing eval cases | `uv run pytest tests/phase3 -q` **and** `scripts/acceptance_phase3.sh` | **Done** — [evidence](PHASE_3_EVIDENCE.md) |
 | 4 | Eval harness, regression detection, dataset growth tracking | not started | — |
 | 5 | Curation dashboard, review queue, nightly schedule | not started | — |
 | 6 | Demo recording, portfolio narrative | not started | — |
 
-Phases 1 and 2 are built. Phases 3-6 are not.
+Phases 1, 2 and 3 are built. Phases 4-6 are not.
 
 ## What exists now
 
-**582 tests with no services running; 640 with PostgreSQL and Ollama reachable.** The
-difference is the two store contracts run against a real database and the embedder, judge
-and clustering tests run against real local models — the same test bodies, not a weaker
-set.
+**767 tests with no services running; 849 with PostgreSQL and Ollama reachable.** The
+difference is the three store contracts run against a real database and the embedder,
+judge, labeller and clustering tests run against real local models — the same test bodies,
+not a weaker set.
 
-Phase 1 is standard library only. Phase 2 adds numpy and scikit-learn, and nothing else:
-HDBSCAN ships inside scikit-learn, and Ollama is reached over stdlib urllib.
+Phase 1 is standard library only. Phases 2 and 3 add numpy and scikit-learn, and nothing
+else: HDBSCAN ships inside scikit-learn, and Ollama is reached over stdlib urllib.
 
 | Module | Tests |
 |---|---|
@@ -48,6 +48,11 @@ HDBSCAN ships inside scikit-learn, and Ollama is reached over stdlib urllib.
 | `classify/difficulty.py` | 46 — every injection shape, feature verdicts, adjudication |
 | `store/annotations*.py` | 30 × 2 backends — the annotation contract |
 | `classify/pipeline.py` | 23 — orchestration, caching, failure handling |
+| `labeling/models.py` + `consistency.py` | 55 — confidence arithmetic, the self-consistency gate |
+| `labeling/labeler.py` + `golden.py` | 48 — agreement, adversarial override, parsing, CoT fallback |
+| `labeling/dedup.py` + `coverage.py` | 22 — cosine gate, deficit ordering |
+| `store/evalcases*.py` | 24 × 2 backends — the eval case contract |
+| `labeling/pipeline.py` | 22 — the four gates, routing, idempotency |
 
 ## Test discipline
 
@@ -67,13 +72,15 @@ a generator whose prompt space was small enough that 79% of its output deduplica
 homogeneity of 0.01 (D16); and a cache-overwrite divergence between the two annotation
 stores that only the shared contract suite could have caught (D18).
 
-Three further tests were corrected in Phase 2 where the assertion was wrong rather than
-the code (D15, D17).
+Further tests were corrected where the assertion was wrong rather than the code: D15 and
+D17 in Phase 2, D25 in Phase 3. Phase 3 also turned up a 40% data-loss defect in golden
+answer generation (D24), caught by the acceptance run rather than by any unit test.
 
 ## Operating boundaries
 
 Paid APIs, network egress beyond package installs and the `postgres:16` image pull,
 real user data, deployment, and any external service all require explicit authorisation
-and are not implied by any phase above. Phase 1 needs no model of any kind. Phase 2 uses
-`embeddinggemma` and `nemotron-3-nano:4b` through a loopback Ollama; both are local and
-free, and every test that needs them is skipped when the service is not answering.
+and are not implied by any phase above. Phase 1 needs no model of any kind. Phases 2 and 3
+use `embeddinggemma`, `nemotron-3-nano:4b` and `qwen3.5:9b` through a loopback Ollama; all
+are local and free, and every test that needs them is skipped when the service is not
+answering.
