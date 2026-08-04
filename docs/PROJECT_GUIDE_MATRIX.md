@@ -1,8 +1,8 @@
 # Project guide matrix
 
-Every requirement in the BASWE Project 13 build guide, and its status here. Phases 1, 2 and
-3 are built; Phases 4–6 are not, and are listed so the boundary is explicit rather than
-implied.
+Every requirement in the BASWE Project 13 build guide, and its status here. Phases 1
+through 4 are built; Phases 5 and 6 are not, and are listed so the boundary is explicit
+rather than implied.
 
 Legend: **Done** — built and covered by a test or an acceptance check.
 **Not built** — out of scope for this build.
@@ -98,13 +98,29 @@ choice made on an unmeasured belief. Full reasoning and numbers in `DECISIONS.md
 it. `source_verified` is tri-state, so `null` records *not checked* rather than claiming a
 check that failed, and the acceptance run asserts zero cases claim verification.
 
-## Phases 4–6 — not built
+## Phase 4 — The eval runner and regression tracker
+
+| # | Requirement | Status | Where |
+|---|---|---|---|
+| 1 | Configurable runner taking any model endpoint | Done | `Target` protocol; `--target ollama:<model>` or `fixture:<quality>` |
+| 1 | Run the full eval dataset against it | Done | `evaluate/runner.py`; only `accepted` cases |
+| 1 | Score using the stored rubrics and metrics | Done | Four dimensions; two gate, two report (D27) |
+| 1 | Pass/fail per category, per difficulty, per metric dimension | Done | All three breakdowns, worst slice first |
+| 2 | Compare each run against the previous | Done | Default baseline is the same target's previous run (D30) |
+| 2 | Flag new failures and new passes | Done | Both, with the failing assertion named |
+| 2 | Flag score changes above a threshold | Done | Quality delta ≥ 1.0 |
+| 2 | Flag category-level performance shifts | Done | Per-cluster and per-difficulty |
+| 3 | Total test cases over time | Done | Cumulative curve by day |
+| 3 | Distribution by category and difficulty | Done | `GrowthReport` |
+| 3 | Auto-labeled vs human-reviewed counts | Done | 15 accepted, 10 in review |
+| 3 | Coverage heatmap: well-tested vs sparse clusters | Done | `labeling/coverage.py`, deficit-ordered |
+| 3 | Freshness: share from the last 30 days of traffic | Done | From `occurred_at`, not `created_at` |
+| 3 | …as a dashboard | **Report, not a UI** | Built as `evalmine growth`; the Streamlit UI is Phase 5's item |
+
+## Phases 5–6 — not built
 
 | Phase | Requirement | Status |
 |---|---|---|
-| 4 | Eval harness against any model endpoint; per-category / per-difficulty report | Not built |
-| 4 | Regression detection against the previous run | Not built |
-| 4 | Dataset growth, coverage heatmap, freshness | **Groundwork only** — `first_seen_at` and `CorpusStats` exist and are tested; no dashboard |
 | 5 | Curation dashboard, review queue, inter-annotator agreement | **Partial** — the review queue is built, stored and CLI-visible; there is no UI and no inter-annotator agreement |
 | 5 | Containerize and schedule nightly | **Partial** — `compose.yaml` runs the pipeline; no scheduler |
 | 6 | Demo recording, portfolio narrative | Not built |

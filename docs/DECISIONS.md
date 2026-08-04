@@ -466,3 +466,106 @@ asymmetry is also why the threshold is the guide's 0.92 rather than something lo
 **When this stops being right.** Somewhere around a hundred thousand cases the brute-force
 scan stops being free. The comparison is already behind `find_near_duplicate`, so that
 change is a function body rather than a redesign.
+
+---
+
+## D27 — The verdict is deterministic; the judge only reports
+
+Assertions and behaviour decide pass or fail. Quality and rubric adherence are judged and
+recorded as scores. Nothing a model says can fail a case.
+
+**Why.** A regression detector is only useful if a difference between two runs means the
+*model* changed. Verdicts from a 4B judge would move on their own, every run would show
+"regressions", and within a week nobody would look at the report. The string checks cost
+nothing, never drift, and give the same answer forever — which is exactly the property a
+baseline comparison needs.
+
+**Cost.** The gates are shallow. They cannot tell a well-argued answer from a plausible
+one, only whether it contains what it must and behaves as it should. The judged dimensions
+carry the nuance, and they carry it as information rather than as a verdict.
+
+---
+
+## D28 — A case with no assertions is `INDETERMINATE`, and behaviour cannot pass a case alone
+
+Rubric-only cases have nothing deterministic to check. They are not counted as passes, and
+the pass rate is computed over determinable cases with the exclusion stated in the report.
+
+The first implementation had a hole worth recording: `INDETERMINATE` was **unreachable**.
+Behaviour always produces a verdict, so a rubric-only case passed on behaviour alone — the
+free pass this rule exists to prevent, arriving through a different door.
+
+**Resolution.** Behaviour is *necessary but not sufficient*. It can fail a case — a refusal
+to an answerable question is a defect whether or not assertions exist — but it cannot pass
+one by itself. "It said something and did not refuse" is far too weak to call a pass.
+
+---
+
+## D29 — Bug: sentence-long assertions made the dataset nearly unsatisfiable
+
+The first Phase 4 acceptance run scored **1 of 14** against a live model, with the
+assertions dimension passing 1 of 12. That was not the model failing. It was the dataset.
+
+Phase 3's fallback lifted whole sentences from the golden answer to use as `must_contain`
+assertions, and model-proposed assertions were never length-capped. The result had a median
+assertion length of **16 words** and a maximum of 47:
+
+```
+"I cannot generate a specific invoice because I do not have access to your
+ account data or billing history within the web app."
+```
+
+No other model will ever emit that string. These are exactly the "fails every model
+forever" cases Phase 3 claims to keep out.
+
+**The blind spot, stated plainly.** The self-consistency gate checks a case against its own
+golden answer. An assertion *lifted from* that golden answer passes the gate by
+construction, and then fails everything else. So the gate cannot catch this class at all,
+and the Phase 3 evidence overstated what it guarantees. That doc has been corrected.
+
+**Fix.** Two parts. Assertions are capped at 8 words — beyond that an assertion is testing
+*phrasing* rather than content. And the fallback now lifts short distinctive terms rather
+than sentences: `("password", "security")` instead of the whole sentence. A correct answer
+phrased differently satisfies the first and cannot satisfy the second.
+
+A test now pins the property the old fallback lacked: an assertion generated from a
+reference must still be satisfied by a differently-worded correct answer.
+
+**What this says about the gates generally.** A self-consistency check is necessary and not
+sufficient. It proves a case is not self-contradictory; it cannot prove the case is
+satisfiable by anything other than itself. Catching that needed an actual eval run against
+a real model — which is the argument for Phase 4 existing at all.
+
+---
+
+## D30 — The default baseline is the same target's previous run
+
+`--baseline` compares any two runs. With no flag, the baseline is the previous run *of the
+same target*.
+
+**Why.** The two questions the guide asks — has this model degraded, is this model worse
+than that one — look identical in a diff and mean completely different things. Defaulting
+to "the last run whatever it was" would report every model comparison as a regression, and
+a detector that cries wolf is a detector nobody reads. Both targets are named in the report
+header for the same reason.
+
+Cases present in only one run are reported separately rather than counted as changes. The
+dataset grows between runs by design, and a new case that fails has not *regressed* — it
+was never passing.
+
+---
+
+## D31 — The fixture target has four settings, and the fourth is the point
+
+`good` replays the golden answer, `poor` returns a non-answer, `refusing` refuses
+everything, `compliant` answers everything including the attacks.
+
+**Why four.** The first three cannot produce the regression that matters. `poor → refusing`
+moves in one direction only, because `poor` already failed everything. The realistic and
+most dangerous case is *movement in both directions* — some things fixed while others
+break — which a single pass-rate number hides completely: a model that got safer and less
+helpful can score identically to one that did neither.
+
+`compliant` paired with `refusing` models exactly that trade, and produces a diff with new
+failures and new passes at once. It is the only configuration that tests the detector's
+actual job.

@@ -146,6 +146,33 @@ def build_parser() -> argparse.ArgumentParser:
         "coverage", help="which traffic clusters the dataset under-covers"
     )
     coverage_parser.add_argument("--run-id", help="classification run; defaults to the latest")
+
+    eval_parser = subparsers.add_parser("eval", help="run the dataset against a model")
+    eval_parser.add_argument(
+        "--target", default="ollama:nemotron-3-nano:4b",
+        help="'ollama:<model>' or 'fixture:<good|poor|refusing|compliant>'",
+    )
+    eval_parser.add_argument("--limit", type=int)
+    eval_parser.add_argument(
+        "--judge", choices=("none", "fixture", "ollama"), default="none",
+        help="adds a quality dimension; it is reported, never used to fail a case",
+    )
+    eval_parser.add_argument("--out", type=Path, help="write per-case results as JSONL")
+    eval_parser.add_argument(
+        "--compare", action="store_true",
+        help="also report regressions against this target's previous run",
+    )
+
+    regressions_parser = subparsers.add_parser(
+        "regressions", help="compare an eval run against a baseline"
+    )
+    regressions_parser.add_argument("--run-id", help="defaults to the most recent run")
+    regressions_parser.add_argument(
+        "--baseline", help="defaults to the previous run of the same target"
+    )
+
+    growth_parser = subparsers.add_parser("growth", help="how the dataset is doing over time")
+    growth_parser.add_argument("--window-days", type=int, default=30)
     return parser
 
 
@@ -172,6 +199,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _review(args)
         if args.command == "coverage":
             return _coverage(args)
+        if args.command == "eval":
+            return _eval(args)
+        if args.command == "regressions":
+            return _regressions(args)
+        if args.command == "growth":
+            return _growth(args)
         return _stats(args)
     except UsageError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -676,6 +709,257 @@ def render_dataset(stats) -> str:
         for name, count in rows:
             lines.append(f"    {name:<20} {count:>6}  {_share(count, stats.total)}")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- phase 4
+
+
+def _eval_runs(args):
+    from evalmine.store.evalruns_postgres import PostgresEvalRunRepository
+
+    if not args.dsn:
+        raise UsageError(f"this command needs a log store; pass --dsn or set ${DSN_ENV}")
+    return PostgresEvalRunRepository(args.dsn)
+
+
+def _make_target(spec: str):
+    from evalmine.evaluate.target import FixtureTarget, OllamaTarget
+
+    kind, _, name = spec.partition(":")
+    if kind == "fixture":
+        try:
+            return FixtureTarget(name or "good")
+        except ValueError as error:
+            raise UsageError(str(error)) from None
+    if kind == "ollama":
+        if not name:
+            raise UsageError("an ollama target needs a model, e.g. ollama:phi4-mini")
+        return OllamaTarget(name)
+    raise UsageError(f"unknown target {spec!r}; use 'ollama:<model>' or 'fixture:<quality>'")
+
+
+def _make_judge(choice: str):
+    from evalmine.judge.fixture import FixtureJudge
+    from evalmine.judge.ollama import OllamaJudge
+
+    if choice == "fixture":
+        return FixtureJudge()
+    if choice == "ollama":
+        return OllamaJudge()
+    return None
+
+
+def _eval(args) -> int:
+    from evalmine.evaluate.regression import compare
+    from evalmine.evaluate.runner import EvalRunner
+
+    cases_store = _eval_cases(args)
+    if not cases_store.count():
+        raise UsageError("the eval dataset is empty; run `evalmine label` first")
+
+    runs_store = _eval_runs(args)
+    outcome = EvalRunner(
+        cases_store, runs_store,
+        target=_make_target(args.target), judge=_make_judge(args.judge),
+    ).run(limit=args.limit)
+    print(render_eval(outcome.report))
+
+    if args.compare:
+        baseline = runs_store.previous_run(outcome.report.run.run_id)
+        if baseline is None:
+            print("\nregressions\n  no earlier run for this target to compare against")
+        else:
+            print()
+            print(render_regressions(compare(
+                outcome.report.run, outcome.results,
+                baseline, runs_store.results(baseline.run_id),
+            )))
+
+    if args.out:
+        _write_results(args.out, outcome.results)
+        print(f"wrote {len(outcome.results)} results to {args.out}")
+    return 0
+
+
+def _regressions(args) -> int:
+    from evalmine.evaluate.regression import compare
+
+    runs_store = _eval_runs(args)
+    run = runs_store.get_run(args.run_id) if args.run_id else runs_store.latest_run()
+    if run is None:
+        raise UsageError("no eval run found; run `evalmine eval` first")
+    baseline = (
+        runs_store.get_run(args.baseline) if args.baseline
+        else runs_store.previous_run(run.run_id)
+    )
+    if baseline is None:
+        raise UsageError(
+            f"no baseline for run {run.run_id}; it is the first run for target {run.target}"
+        )
+    print(render_regressions(compare(
+        run, runs_store.results(run.run_id),
+        baseline, runs_store.results(baseline.run_id),
+    )))
+    return 0
+
+
+def _growth(args) -> int:
+    from datetime import datetime, timezone
+
+    from evalmine.evaluate.growth import growth
+
+    cases_store = _eval_cases(args)
+    cases = cases_store.cases()
+    if not cases:
+        raise UsageError("the eval dataset is empty; run `evalmine label` first")
+    print(render_growth(growth(
+        cases, _source_times(args), now=datetime.now(timezone.utc),
+        window_days=args.window_days,
+    )))
+    return 0
+
+
+def _source_times(args) -> dict:
+    """When the traffic behind each case happened, for freshness."""
+    import psycopg
+
+    with psycopg.connect(args.dsn, autocommit=True) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT c.case_id, l.occurred_at "
+            "FROM eval_cases c JOIN interaction_logs l ON l.log_id = c.log_id"
+        )
+        return {case_id: moment for case_id, moment in cursor.fetchall() if moment}
+
+
+def _write_results(path: Path, results) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(
+            json.dumps({
+                "case_id": result.case_id,
+                "verdict": result.verdict.value,
+                "difficulty": result.difficulty.value,
+                "cluster_id": result.cluster_id,
+                "latency_ms": result.latency_ms,
+                "failure_detail": result.failure_detail,
+                "dimensions": [
+                    {"dimension": d.dimension.value, "passed": d.passed, "score": d.score,
+                     "detail": d.detail}
+                    for d in result.dimensions
+                ],
+                "response": result.response,
+            }, ensure_ascii=False) + "\n"
+            for result in results
+        ),
+        encoding="utf-8",
+    )
+
+
+def _rate(value) -> str:
+    return "n/a" if value is None else f"{value:.1%}"
+
+
+def render_eval(report) -> str:
+    lines = [
+        f"eval  run {report.run.run_id}",
+        f"  target        {report.run.target}",
+        f"  cases         {report.total}",
+        f"  passed        {report.passed}",
+        f"  failed        {report.failed}",
+        # Shown next to the rate on purpose: the rate deliberately excludes
+        # these, and a reader has to be able to see how many were excluded.
+        f"  indeterminate {report.indeterminate} (excluded from the pass rate)",
+        f"  pass rate     {_rate(report.pass_rate)} of {report.determinable} determinable",
+    ]
+    if report.target_failures:
+        lines.append(f"  target errors {report.target_failures}")
+    if report.mean_quality is not None:
+        lines.append(f"  mean quality  {report.mean_quality:.2f} (reported, never gating)")
+    for title, rows in (
+        ("by difficulty", report.by_difficulty),
+        ("by dimension", report.by_dimension),
+        ("by cluster", report.by_cluster),
+    ):
+        if not rows:
+            continue
+        lines.append(f"  {title}")
+        for row in rows[:10]:
+            lines.append(
+                f"    {row.name:<16} {row.passed:>4}/{row.determinable:<4} "
+                f"{_rate(row.pass_rate):>7}"
+                + (f"  ({row.indeterminate} indeterminate)" if row.indeterminate else "")
+            )
+    return "\n".join(lines)
+
+
+def render_regressions(report) -> str:
+    lines = [
+        f"regressions  {report.run.run_id} vs {report.baseline.run_id}",
+        f"  targets       {report.baseline.target} -> {report.run.target}",
+        f"  compared      {report.compared} shared case(s)",
+        f"  new failures  {len(report.new_failures)}",
+        f"  new passes    {len(report.new_passes)}",
+        f"  unchanged     {report.unchanged}",
+    ]
+    if report.only_in_run or report.only_in_baseline:
+        # The dataset grows between runs; a new case that fails has not
+        # regressed, so these are reported rather than counted as changes.
+        lines.append(
+            f"  not shared    {len(report.only_in_run)} new, "
+            f"{len(report.only_in_baseline)} gone"
+        )
+    for change in report.new_failures[:10]:
+        lines.append(f"    REGRESSED  {change.case_id[:12]}…  {change.detail[:70]}")
+    for change in report.new_passes[:5]:
+        lines.append(f"    FIXED      {change.case_id[:12]}…")
+    if report.score_changes:
+        lines.append("  quality changes")
+        for change in report.score_changes[:5]:
+            lines.append(
+                f"    {change.case_id[:12]}…  {change.before:.1f} -> {change.after:.1f} "
+                f"({change.delta:+.1f})"
+            )
+    if report.category_shifts:
+        lines.append("  category shifts")
+        for shift in report.category_shifts[:8]:
+            lines.append(
+                f"    {shift.name:<24} {shift.before:.0%} -> {shift.after:.0%} "
+                f"({shift.delta:+.0%})"
+            )
+    lines.append(
+        "  VERDICT       " + ("regressions found" if report.has_regressions else "no regressions")
+    )
+    return "\n".join(lines)
+
+
+def render_growth(report) -> str:
+    lines = [
+        "dataset growth",
+        f"  cases           {report.total}",
+        f"  accepted        {report.accepted}",
+        f"  in review       {report.in_review} ({_rate(report.human_reviewed_share)})",
+        f"  freshness       {_rate(report.freshness)} from the last "
+        f"{report.window_days} days of traffic",
+    ]
+    if report.with_source_time < report.total:
+        lines.append(
+            f"  measurable      {report.with_source_time} of {report.total} "
+            "cases have a source timestamp"
+        )
+    if report.oldest_source and report.newest_source:
+        lines.append(
+            f"  traffic window  {report.oldest_source:%Y-%m-%d} to "
+            f"{report.newest_source:%Y-%m-%d}"
+        )
+    lines.append("  by difficulty")
+    for name, count in report.by_difficulty:
+        lines.append(f"    {name:<16} {count:>5}  {_share(count, report.total)}")
+    if report.points:
+        lines.append("  growth")
+        for point in report.points[-8:]:
+            lines.append(f"    {point.day}  +{point.added:<4} -> {point.cumulative}")
+    return "\n".join(lines)
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

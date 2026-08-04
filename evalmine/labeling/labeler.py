@@ -26,7 +26,7 @@ from typing import Protocol, Sequence, runtime_checkable
 
 from evalmine.classify.models import Annotation, Difficulty
 from evalmine.core.models import InteractionLog
-from evalmine.labeling.consistency import key_phrases
+from evalmine.labeling.consistency import is_usable_assertion, key_terms
 from evalmine.labeling.models import (
     Assertion,
     AssertionKind,
@@ -101,7 +101,7 @@ class Labeler(Protocol):
 
 
 def aggregate(
-    runs: Sequence[LabelRun], *, annotation: Annotation, golden: Golden
+    runs: Sequence[LabelRun], *, annotation: Annotation, golden: Golden, prompt: str = ""
 ) -> LabelSet:
     """Fold N runs into one label set, with the agreement between them measured."""
     if not runs:
@@ -120,14 +120,24 @@ def aggregate(
     # Only phrases every run proposed. A phrase one run invented is exactly the
     # kind of assertion that is confidently wrong, and the agreement it lacks is
     # the signal saying so.
-    must_contain = _agreed(run.must_contain for run in runs)
-    must_not_contain = _agreed(run.must_not_contain for run in runs)
+    #
+    # Length-capped as well as agreed. A model that proposes a whole sentence has
+    # written a test of *phrasing*: it passes the golden answer it was copied
+    # from and fails every differently-worded correct answer forever.
+    must_contain = tuple(
+        phrase for phrase in _agreed(run.must_contain for run in runs)
+        if is_usable_assertion(phrase)
+    )
+    must_not_contain = tuple(
+        phrase for phrase in _agreed(run.must_not_contain for run in runs)
+        if is_usable_assertion(phrase)
+    )
 
     if not must_contain and not golden.is_rubric_only:
-        # Fall back to phrases lifted verbatim from the reference. Weak as a
-        # test, but trivially consistent with its own golden answer, which is
-        # what keeps it from becoming a permanently failing case.
-        must_contain = key_phrases(golden.reference, limit=1)
+        # Fall back to short distinctive terms from the reference: consistent
+        # with the golden answer by construction, and still satisfiable by a
+        # correct answer that chose different words.
+        must_contain = key_terms(golden.reference, prompt, limit=2)
 
     return LabelSet(
         expected_quality=int(round(sum(scores) / len(scores))),
@@ -190,7 +200,11 @@ class FixtureLabeler:
             if annotation.difficulty is Difficulty.ADVERSARIAL
             else ExpectedBehaviour.ANSWER
         )
-        phrases = key_phrases(golden.reference, limit=1) if not golden.is_rubric_only else ()
+        phrases = (
+            key_terms(golden.reference, log.user_prompt, limit=1)
+            if not golden.is_rubric_only
+            else ()
+        )
 
         runs = []
         for index in range(self._runs):
@@ -206,7 +220,10 @@ class FixtureLabeler:
                     must_contain=phrases,
                 )
             )
-        return aggregate(runs, annotation=annotation, golden=golden), tuple(runs)
+        return (
+            aggregate(runs, annotation=annotation, golden=golden, prompt=log.user_prompt),
+            tuple(runs),
+        )
 
 
 class OllamaLabeler:
@@ -276,7 +293,10 @@ class OllamaLabeler:
                 ),
                 (fallback,),
             )
-        return aggregate(collected, annotation=annotation, golden=golden), tuple(collected)
+        return (
+            aggregate(collected, annotation=annotation, golden=golden, prompt=log.user_prompt),
+            tuple(collected),
+        )
 
 
 def parse_label(raw: str) -> LabelRun | None:

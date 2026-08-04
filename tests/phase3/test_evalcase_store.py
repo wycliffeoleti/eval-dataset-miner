@@ -72,7 +72,9 @@ def repository(request):
 
     apply_migrations(DSN)
     with psycopg.connect(DSN, autocommit=True) as connection:
-        connection.execute("TRUNCATE eval_cases, review_queue")
+        # CASCADE because Phase 4's eval_results references eval_cases by
+        # foreign key. Without it PostgreSQL refuses the truncate outright.
+        connection.execute("TRUNCATE eval_cases, review_queue CASCADE")
         connection.execute("TRUNCATE interaction_logs CASCADE")
     PostgresLogRepository(DSN).add_many(
         [make_log(index) for index in range(40)], first_seen_at=NOW
