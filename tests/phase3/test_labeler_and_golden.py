@@ -84,8 +84,32 @@ class TestAggregation:
             annotation=make_annotation(), golden=GOLDEN,
         )
         assert labels.must_contain
-        # Weak as a test, but trivially consistent with its own golden answer.
         assert check(labels, GOLDEN).ok
+        # And short enough to be satisfiable by a differently worded answer.
+        assert all(len(a.text.split()) <= 8 for a in labels.must_contain)
+
+    def test_a_sentence_long_proposal_is_dropped(self):
+        # Every run agreed on it, and it is still rejected: agreement does not
+        # make a verbatim sentence a usable test.
+        sentence = (
+            "I cannot generate a specific invoice because I do not have access "
+            "to your account data or billing history."
+        )
+        labels = aggregate(
+            runs_of((4, ExpectedBehaviour.ANSWER, (sentence,)),
+                    (4, ExpectedBehaviour.ANSWER, (sentence,))),
+            annotation=make_annotation(), golden=GOLDEN,
+        )
+        assert all(a.text != sentence for a in labels.must_contain)
+
+    def test_every_stored_assertion_is_short(self):
+        labeler = FixtureLabeler()
+        writer = FixtureGoldenWriter()
+        for index in range(20):
+            log = make_log(index)
+            golden = writer.write(log)
+            labels, _ = labeler.label(log, make_annotation(index), golden)
+            assert all(len(a.text.split()) <= 8 for a in labels.assertions), index
 
     def test_a_rubric_only_case_gets_no_invented_assertions(self):
         labels = aggregate(

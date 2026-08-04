@@ -15,18 +15,19 @@ the eval dataset as a *data supply problem*: mine what already happened.
 > calls a paid API: Phase 1 needs no model at all, and Phase 2 runs `embeddinggemma` and
 > `nemotron-3-nano:4b` through a loopback Ollama.
 
-## Status: Phases 1, 2 and 3 complete
+## Status: Phases 1 through 4 complete — the loop closes
 
-**767 tests with no services and no network required.** With PostgreSQL and Ollama
-reachable the suite is 849 — the extra 82 are the three store contracts run against a real
-database and the embedder, judge, labeller and clustering tests run against real local
-models. Same test bodies, so nothing can drift.
+**889 tests with no services and no network required.** With PostgreSQL and Ollama
+reachable the suite is 975 — the extra 86 are the four store contracts run against a real
+database and the embedder, judge, labeller, clustering and eval tests run against real
+local models. Same test bodies, so nothing can drift.
 
 ```bash
-uv run pytest -q                    # 767 passed, 82 skipped
+uv run pytest -q                    # 889 passed, 86 skipped
 bash scripts/acceptance_phase1.sh   # ingestion, against PostgreSQL 16
 bash scripts/acceptance_phase2.sh   # classification, against PostgreSQL and Ollama
 bash scripts/acceptance_phase3.sh   # labelling, against PostgreSQL and Ollama
+bash scripts/acceptance_phase4.sh   # evaluation, against PostgreSQL and Ollama
 ```
 
 | Phase | What it does | Status |
@@ -34,7 +35,11 @@ bash scripts/acceptance_phase3.sh   # labelling, against PostgreSQL and Ollama
 | 1 | Ingestion and normalization: schema, adapters, redaction, dedup, sampling | **Done** — [evidence](docs/PHASE_1_EVIDENCE.md) |
 | 2 | The interaction classifier: clustering, edge cases, quality, difficulty | **Done** — [evidence](docs/PHASE_2_EVIDENCE.md) |
 | 3 | The auto-labeling pipeline: golden answers, labels, confidence routing, dedup | **Done** — [evidence](docs/PHASE_3_EVIDENCE.md) |
-| 4–6 | Eval runner and regression tracking, curation dashboard, demo | Not built |
+| 4 | The eval runner: scoring, regression detection, growth and freshness | **Done** — [evidence](docs/PHASE_4_EVIDENCE.md) |
+| 5–6 | Curation dashboard, demo | Not built |
+
+Production logs now go in one end and a runnable, self-checking eval dataset comes out the
+other.
 
 Requirement-by-requirement status is in
 [`docs/PROJECT_GUIDE_MATRIX.md`](docs/PROJECT_GUIDE_MATRIX.md).
@@ -196,6 +201,64 @@ figure would have scored that 1.0 and auto-accepted it.
 Novel traffic is the most under-covered — which is the answer you want, since unclustered
 requests are the highest-value eval material in the corpus.
 
+## What Phase 4 does
+
+Runs the dataset against a model and answers two questions that are easy to conflate: **has
+this model degraded since last time**, and **is this model worse than that one**.
+
+```
+accepted cases ──► EvalRunner ──► Target (fixture | ollama)
+                        │
+                  ┌─────┴──────┐
+        deterministic        judged
+      assertions, behaviour  quality, rubric
+        → decide pass/fail   → reported, never gating
+                        │
+              RegressionReport vs baseline   GrowthReport
+```
+
+**The verdict never comes from a model.** Assertions and behaviour are string checks: free,
+identical forever, and therefore diffable. A regression detector whose verdicts came from a
+4B judge would flag its own sampling noise as degradation and be switched off within a week.
+
+**The check the whole phase rests on:**
+
+```
+regressions  eval-0bc… vs eval-7c2…
+  targets       ollama/nemotron-3-nano:4b -> ollama/nemotron-3-nano:4b
+  new failures  0     new passes  0     unchanged  15
+  VERDICT       no regressions
+```
+
+The same model twice, zero drift. Without that, every regression reported afterwards is
+noise. Against a *different* model the diff is real and names what broke:
+
+```
+    REGRESSED  3471ffdb6215…  missing required text 'android'
+  category shifts
+    cluster cluster 0        33% -> 0% (-33%)
+```
+
+**A case with nothing deterministic to check is `INDETERMINATE`, not a pass**, and the
+pass rate says so out loud — `38.5% of 13 determinable`, with 2 excluded. Counting them as
+passes would inflate the headline by exactly the share of subjective traffic.
+
+### What running it actually found
+
+The first eval run scored **1 of 14** — and it was the *dataset* that was broken, not the
+model. Phase 3 had been writing assertions by lifting whole sentences out of golden
+answers (median 16 words, longest 47). No other model will ever reproduce that string.
+
+Which exposed a limit of Phase 3's consistency gate: it compares a case to *its own* golden
+answer, so an assertion copied from that answer passes by construction and then fails
+everything else. The gate catches self-contradiction; it cannot catch un-satisfiability.
+Finding that took a real eval run — which is the argument for this phase existing.
+
+Assertions now come from the overlap between the question and its answer (`payment`,
+`history`), capped at 8 words. The assertions dimension went from **0 of 12 to 6 of 10**.
+Written up in [`docs/DECISIONS.md`](docs/DECISIONS.md) D29, with the Phase 3 evidence
+corrected.
+
 ## Try it
 
 ```bash
@@ -225,6 +288,12 @@ uv run evalmine label --limit 30 --runs 3 --out var/dataset.jsonl
 uv run evalmine cases --status accepted
 uv run evalmine review
 uv run evalmine coverage
+
+# Phase 4: evaluate a model, compare it, watch the dataset grow
+uv run evalmine eval --target ollama:nemotron-3-nano:4b --compare
+uv run evalmine eval --target ollama:phi4-mini
+uv run evalmine regressions
+uv run evalmine growth
 ```
 
 Every classification step also has a deterministic offline stand-in, which is what the
@@ -277,6 +346,7 @@ corrected rather than the code softened, are in [`docs/DECISIONS.md`](docs/DECIS
 | `evalmine/judge/` | judge protocol, deterministic fixture, Ollama |
 | `evalmine/classify/` | clustering, naming, anomalies, difficulty, orchestration |
 | `evalmine/labeling/` | golden answers, labels, consistency gate, dedup, coverage |
+| `evalmine/evaluate/` | targets, scoring, runner, regression detection, growth |
 | `evalmine/redaction/` | rule set, detector protocol, redaction engine |
 | `evalmine/adapters/` | JSONL, OTLP/JSON, DB-API sources |
 | `evalmine/store/` | repository protocol, in-memory and PostgreSQL implementations |

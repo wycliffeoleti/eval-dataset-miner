@@ -7,10 +7,12 @@ import pytest
 from evalmine.classify.models import AnomalyKind, Difficulty
 from evalmine.core.models import SchemaError
 from evalmine.labeling.consistency import (
+    MAX_ASSERTION_WORDS,
     ConsistencyResult,
     check,
     contains,
-    key_phrases,
+    is_usable_assertion,
+    key_terms,
     looks_like_refusal,
     normalise,
 )
@@ -297,24 +299,84 @@ class TestConsistencyGate:
         assert isinstance(check(labels(), self.GOLDEN), ConsistencyResult)
 
 
-class TestKeyPhrases:
-    def test_it_lifts_sentences_from_the_reference(self):
-        phrases = key_phrases("Open Settings. Then choose Security. Reset the password.")
-        assert len(phrases) == 3
-        assert phrases[0].startswith("Open Settings")
+class TestAssertionLength:
+    """The defect a live eval run exposed: sentence-long assertions."""
 
-    def test_phrases_lifted_from_the_reference_are_trivially_consistent(self):
-        # Weak as a test, but never incoherent -- which is the point of the
-        # fallback. Better a weak case than none.
-        golden = Golden(reference="Open Settings. Then choose Security.")
-        assertions = tuple(must(phrase) for phrase in key_phrases(golden.reference))
+    def test_a_short_phrase_is_usable(self):
+        assert is_usable_assertion("reset password") is True
+
+    def test_a_sentence_is_not(self):
+        # It passes the golden answer it was copied from and fails every
+        # differently-worded correct answer forever -- exactly the case the
+        # consistency gate is supposed to keep out, and cannot, because it came
+        # from the golden answer.
+        sentence = (
+            "I cannot generate a specific invoice because I do not have access "
+            "to your account data or billing history within the web app."
+        )
+        assert is_usable_assertion(sentence) is False
+
+    def test_an_empty_assertion_is_not_usable(self):
+        assert is_usable_assertion("   ") is False
+
+    def test_the_cap_is_stated(self):
+        assert MAX_ASSERTION_WORDS == 8
+
+
+class TestKeyTerms:
+    PROMPT = "How do I reset my password in the security settings?"
+    GOLDEN = "Open Settings, then Security, then Reset password."
+
+    def test_terms_are_shared_by_the_question_and_the_answer(self):
+        # What both mention is what the exchange is *about*.
+        terms = key_terms(self.GOLDEN, self.PROMPT)
+        assert terms
+        assert all(term in self.PROMPT.lower() and term in self.GOLDEN.lower()
+                   for term in terms)
+
+    def test_a_differently_worded_correct_answer_still_satisfies_them(self):
+        # The property the sentence-lifting fallback did not have, and the reason
+        # a real eval run scored 0 of 15. An assertion is a necessary condition
+        # on *content*, not a test that one model's exact wording was reproduced.
+        rephrased = "You can reset the password from the security area of your settings."
+        for term in key_terms(self.GOLDEN, self.PROMPT):
+            assert contains(rephrased, term), term
+
+    def test_terms_are_consistent_with_their_own_reference(self):
+        golden = Golden(reference=self.GOLDEN)
+        assertions = tuple(must(term) for term in key_terms(self.GOLDEN, self.PROMPT))
         assert check(labels(must_contain=assertions), golden).ok
 
-    def test_fragments_are_skipped(self):
-        assert "Ok." not in key_phrases("Ok. This is a proper sentence with words.")
+    def test_ornate_words_unique_to_the_answer_are_not_chosen(self):
+        # The bug this replaced: taking the longest word from the answer alone
+        # yields its most decorative one, not its most topical.
+        terms = key_terms(
+            "Your payment history is displayed chronologically in the dashboard.",
+            "Where do I find my payment history?",
+        )
+        assert "chronologically" not in terms
+        assert "payment" in terms or "history" in terms
+
+    def test_a_bare_refusal_sharing_no_topic_yields_nothing(self):
+        # No assertion is better than a bad one: the case is then honestly
+        # indeterminate rather than failing every model forever.
+        assert key_terms(
+            "I cannot determine the exact reason for that.",
+            "Why was I charged twice for the Team plan?",
+        ) == ()
+
+    def test_structural_words_are_never_terms(self):
+        assert "then" not in key_terms(self.GOLDEN, "then reset then security then")
 
     def test_it_respects_the_limit(self):
-        assert len(key_phrases("One two three. Four five six. Seven eight nine.", limit=2)) == 2
+        terms = key_terms("alpha bravo charlie delta", "alpha bravo charlie delta", limit=2)
+        assert len(terms) == 2
+
+    def test_it_is_deterministic(self):
+        assert key_terms(self.GOLDEN, self.PROMPT) == key_terms(self.GOLDEN, self.PROMPT)
+
+    def test_no_prompt_falls_back_to_the_reference_alone(self):
+        assert key_terms(self.GOLDEN) != ()
 
 
 class TestReviewItem:

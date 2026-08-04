@@ -1,6 +1,6 @@
 # Blocked
 
-Nothing is blocked. Phases 1, 2 and 3 are complete and all six exit criteria pass.
+Nothing is blocked. Phases 1 through 4 are complete and all eight exit criteria pass.
 
 ## Things that would need authorisation before anyone starts them
 
@@ -42,6 +42,15 @@ These are honest gaps, not blockers.
 - **91% of the generated corpus classifies as `simple`.** A property of the templates, not
   of the estimator; real traffic would spread wider. Flagged because it is the one number
   in the Phase 2 evidence that flatters the system.
+- **The eval dataset is 15 accepted cases, 96% of them `simple`.** Every number in the
+  Phase 4 evidence demonstrates machinery rather than evaluating a model, and a 38.5% pass
+  rate over 13 easy cases should not be read as a model result.
+- **Freshness cannot fail as configured.** The corpus spans 14 days inside a 30-day
+  window, so the metric is computed correctly and never stressed. Testing the claim that
+  mining keeps a dataset current needs traffic older than the window.
+- **The gates are shallow.** Assertions and behaviour catch off-topic answers, refusals and
+  missing content. They cannot tell a well-argued answer from a plausible one; the judged
+  dimensions carry that, as information rather than as a verdict.
 - **Chain-of-thought golden answers are opt-in, and unmeasured.** `--deep` works and is
   reliable, but costs 18x. Whether it produces *better* reference answers was never
   measured — only what it costs (D24). Deciding that properly needs a quality instrument

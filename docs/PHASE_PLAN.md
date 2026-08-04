@@ -11,15 +11,15 @@ when its exit criterion — a command with an exit code — passes, not when it 
 | 1 | Log schema, source adapters, PII redaction, dedup, log store, sampling strategies | `uv run pytest tests/phase1 -q` **and** `scripts/acceptance_phase1.sh` | **Done** — [evidence](PHASE_1_EVIDENCE.md) |
 | 2 | Embedding + HDBSCAN clustering, outlier detection, LLM-as-judge quality scoring, difficulty estimator | `uv run pytest tests/phase2 -q` **and** `scripts/acceptance_phase2.sh` | **Done** — [evidence](PHASE_2_EVIDENCE.md) |
 | 3 | Golden answers, multi-dimensional labels, confidence routing, near-duplicate dedup against existing eval cases | `uv run pytest tests/phase3 -q` **and** `scripts/acceptance_phase3.sh` | **Done** — [evidence](PHASE_3_EVIDENCE.md) |
-| 4 | Eval harness, regression detection, dataset growth tracking | not started | — |
+| 4 | Eval harness, regression detection, dataset growth tracking | `uv run pytest tests/phase4 -q` **and** `scripts/acceptance_phase4.sh` | **Done** — [evidence](PHASE_4_EVIDENCE.md) |
 | 5 | Curation dashboard, review queue, nightly schedule | not started | — |
 | 6 | Demo recording, portfolio narrative | not started | — |
 
-Phases 1, 2 and 3 are built. Phases 4-6 are not.
+Phases 1 through 4 are built. Phases 5 and 6 are not.
 
 ## What exists now
 
-**767 tests with no services running; 849 with PostgreSQL and Ollama reachable.** The
+**889 tests with no services running; 975 with PostgreSQL and Ollama reachable.** The
 difference is the three store contracts run against a real database and the embedder,
 judge, labeller and clustering tests run against real local models — the same test bodies,
 not a weaker set.
@@ -53,6 +53,10 @@ else: HDBSCAN ships inside scikit-learn, and Ollama is reached over stdlib urlli
 | `labeling/dedup.py` + `coverage.py` | 22 — cosine gate, deficit ordering |
 | `store/evalcases*.py` | 24 × 2 backends — the eval case contract |
 | `labeling/pipeline.py` | 22 — the four gates, routing, idempotency |
+| `evaluate/scoring.py` + `target.py` | 44 — gating vs reporting, indeterminate, four fixture targets |
+| `evaluate/runner.py` + `regression.py` | 43 — breakdowns, repeat-run stability, both-direction diffs |
+| `evaluate/growth.py` | 8 — freshness from traffic time, unmeasurable is not zero |
+| `cli.py` (phase 4) | 20 — target specs, report rendering |
 
 ## Test discipline
 
@@ -73,8 +77,10 @@ homogeneity of 0.01 (D16); and a cache-overwrite divergence between the two anno
 stores that only the shared contract suite could have caught (D18).
 
 Further tests were corrected where the assertion was wrong rather than the code: D15 and
-D17 in Phase 2, D25 in Phase 3. Phase 3 also turned up a 40% data-loss defect in golden
-answer generation (D24), caught by the acceptance run rather than by any unit test.
+D17 in Phase 2, D25 in Phase 3. Acceptance runs — not unit tests — turned up a 40%
+data-loss defect in golden answer generation (D24) and a dataset whose assertions almost no
+model could satisfy (D29). The second of those also proved a claim in the Phase 3 evidence
+too strong, and that document now carries the correction.
 
 ## Operating boundaries
 

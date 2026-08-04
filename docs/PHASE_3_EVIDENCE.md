@@ -62,10 +62,18 @@ reference answer:
 ```
 
 The first is the clearest: the model wrote a `must_not_contain` assertion for a **ticket
-number that appears in its own reference**. Stored, that case would have failed every model
-forever and looked like a model regression every time. The remaining four were rubric-only
-cases whose assertions cannot be verified against a reference that does not exist — routed
-to a human rather than trusted.
+number that appears in its own reference**. The remaining four were rubric-only cases whose
+assertions cannot be verified against a reference that does not exist — routed to a human
+rather than trusted.
+
+> **Correction, added after Phase 4.** This section originally claimed the gate keeps out
+> cases that "would fail every model forever". That claim was too strong, and running the
+> dataset against a real model proved it. The gate checks a case against *its own* golden
+> answer, so an assertion lifted verbatim from that answer passes by construction — and
+> then fails every other model. This dataset contained many: median assertion length 16
+> words, maximum 47, and it scored 1 of 14 against a live model. The gate catches
+> self-*contradiction*; it cannot catch un-satisfiability. Both the cause and the fix are
+> in `DECISIONS.md` D29.
 
 ```
    ok   accepted cases failing their own golden answer (0)

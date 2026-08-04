@@ -92,21 +92,45 @@ def check(labels: LabelSet, golden: Golden) -> ConsistencyResult:
     return ConsistencyResult(ok=not violations, violations=tuple(violations))
 
 
-_SENTENCE = re.compile(r"[^.!?]+[.!?]?")
+#: An assertion longer than this is testing *phrasing*, not content. A verbatim
+#: sentence satisfies the consistency gate trivially -- it came from the golden
+#: answer -- and then fails every other model forever, which is exactly the case
+#: this whole gate exists to keep out. Measured on a real run: the first version
+#: lifted whole sentences, median 16 words and up to 47, and the resulting
+#: dataset passed 1 case in 12 against a live model.
+MAX_ASSERTION_WORDS = 8
 
 
-def key_phrases(text: str, limit: int = 3, min_words: int = 2) -> tuple[str, ...]:
-    """Sentences from a reference answer, usable as must-contain assertions.
+def is_usable_assertion(text: str) -> bool:
+    return 0 < len(text.split()) <= MAX_ASSERTION_WORDS
 
-    A fallback for when the labelling model returns no assertions: an assertion
-    lifted verbatim from the reference is trivially consistent with it, which is
-    weak as a test but is never *incoherent*. Better a weak case than none.
+
+def key_terms(reference: str, prompt: str = "", limit: int = 2) -> tuple[str, ...]:
+    """Topic words shared by the question and its reference answer.
+
+    The fallback for when the labelling model proposes no usable assertion. A
+    must-contain assertion is a *necessary* condition on content, so it has to be
+    satisfied by any correct answer, not only by the one it was derived from.
+
+    The signal is the **overlap between the prompt and the reference**. A word
+    appearing in both is what the exchange is about — "payment", "offline",
+    "invoice" — and a correct answer to that question will use it.
+
+    An earlier version took the longest content words from the reference alone,
+    on the reasoning that the longest word is the most topical. That is
+    backwards: the longest word is the most *ornate*. It produced assertions like
+    "chronologically" and "connectivity" — one model's phrasing, satisfied by 2
+    of 8 answers from another model. Overlap with the prompt satisfied 3 of 4.
+
+    Returns nothing when the reference shares no topic word with the question,
+    which happens when the answer is a bare refusal. No assertion is better than
+    a bad one: the case then has nothing deterministic to check and is honestly
+    marked indeterminate rather than failing forever.
     """
-    found = []
-    for match in _SENTENCE.finditer(text):
-        sentence = match.group().strip()
-        if len(sentence.split()) >= min_words:
-            found.append(sentence)
-        if len(found) >= limit:
-            break
-    return tuple(found)
+    from evalmine.classify.naming import tokenize
+
+    candidates = set(tokenize(reference))
+    if prompt:
+        candidates &= set(tokenize(prompt))
+    usable = [token for token in candidates if len(token) >= 4]
+    return tuple(sorted(usable, key=lambda token: (-len(token), token))[:limit])
