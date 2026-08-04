@@ -1,11 +1,23 @@
 """Reference answers and rubrics.
 
 The guide asks for a strong model with chain-of-thought. Locally that is
-`qwen3.5:9b` — the reasoning model that was useless for JSON judging, because it
-spent its whole token budget thinking and returned nothing. Here that same
-behaviour is the point: a reference answer is prose and benefits from
-deliberation, and it is generated only for candidates that clear the confidence
-gate, so the cost per record is affordable.
+`qwen3.5:9b`, and chain-of-thought is available here — but it is **not the
+default**, which is a deliberate deviation with measurements behind it.
+
+The first acceptance run lost 40% of its candidates: with thinking on and a
+1200-token budget, deliberation consumed the whole allowance and the response
+came back empty. Raising the budget to 3000 fixes it completely. It also costs
+18x the time — 62s per case against 3.4s with thinking off, both perfectly
+reliable.
+
+That is a large price, and the honest position is that **the quality benefit was
+never measured**. Only the cost was. Defaulting to an 18x slower path on an
+unmeasured belief is worse engineering than defaulting to the fast one and
+recording that the comparison was not made, so `deep=True` is opt-in and the
+gap is written up in DECISIONS.
+
+Either way a deep attempt that returns nothing falls back to a fast one, because
+losing a candidate to a token budget is worse than a less deliberated answer.
 
 Factual questions get a reference answer. Subjective ones get a rubric instead,
 because there is no single right phrasing of a good email draft and pretending
@@ -29,6 +41,13 @@ from evalmine.ollama import OllamaClient, OllamaError
 
 DEFAULT_MODEL = "qwen3.5:9b"
 PROMPT_VERSION = "golden/1"
+
+#: Enough budget for the model to think *and* answer. Measured: at 1200 tokens
+#: with thinking on, two of three attempts returned an empty response because
+#: deliberation consumed the whole allowance. At 3000, none did.
+DEEP_MAX_TOKENS = 3000
+#: With thinking off the answer arrives immediately and needs far less room.
+FAST_MAX_TOKENS = 600
 
 #: Features whose output has no single correct form. A "golden answer" for a
 #: drafted email is a category error: it would fail every good draft that chose
@@ -107,35 +126,33 @@ class OllamaGoldenWriter:
         model: str = DEFAULT_MODEL,
         *,
         client: OllamaClient | None = None,
-        max_tokens: int = 1200,
+        deep: bool = False,
     ) -> None:
         self._model = model
-        # Generous timeout: this is the reasoning model, and 30s+ per case is
-        # normal rather than a fault.
+        # Generous timeout: with thinking on this model takes a minute per case,
+        # which is normal rather than a fault.
         self._client = client or OllamaClient(timeout=600.0)
-        self._max_tokens = max_tokens
+        self._deep = deep
 
     @property
     def writer_id(self) -> str:
-        return f"ollama/{self._model}"
+        return f"ollama/{self._model}{'+cot' if self._deep else ''}"
 
     def write(self, log: InteractionLog) -> Golden | None:
         subjective = is_subjective(log)
         template = RUBRIC_TEMPLATE if subjective else ANSWER_TEMPLATE
-        try:
-            raw = self._client.generate(
-                self._model,
-                template.format(user_prompt=log.user_prompt[:3000]),
-                # Thinking is enabled here on purpose: this is the one place in
-                # the project where deliberation improves the output rather than
-                # eating the response budget.
-                options={"num_predict": self._max_tokens, "temperature": 0.2},
-                think=not subjective,
-            )
-        except OllamaError:
-            return None
+        prompt = template.format(user_prompt=log.user_prompt[:3000])
 
-        text = strip_reasoning(raw).strip()
+        text = ""
+        # A rubric is a list, not an argument; thinking buys nothing there.
+        if self._deep and not subjective:
+            text = self._attempt(prompt, think=True, budget=DEEP_MAX_TOKENS)
+        if not text:
+            # Fallback rather than surrender. A candidate whose deep attempt came
+            # back empty is otherwise lost for this run, and losing a candidate
+            # to a token budget is a worse outcome than a less deliberated
+            # reference answer.
+            text = self._attempt(prompt, think=False, budget=FAST_MAX_TOKENS)
         if not text:
             return None
 
@@ -145,6 +162,18 @@ class OllamaGoldenWriter:
                 return None
             return Golden(rubric=criteria, model=self.writer_id, source_verified=None)
         return Golden(reference=text, model=self.writer_id, source_verified=None)
+
+    def _attempt(self, prompt: str, *, think: bool, budget: int) -> str:
+        try:
+            raw = self._client.generate(
+                self._model,
+                prompt,
+                options={"num_predict": budget, "temperature": 0.2},
+                think=think,
+            )
+        except OllamaError:
+            return ""
+        return strip_reasoning(raw).strip()
 
 
 def strip_reasoning(text: str) -> str:

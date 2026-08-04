@@ -1,7 +1,7 @@
 # Project guide matrix
 
-Every requirement in the BASWE Project 13 build guide, and its status here. Phases 1 and 2
-are built; Phases 3–6 are not, and are listed so the boundary is explicit rather than
+Every requirement in the BASWE Project 13 build guide, and its status here. Phases 1, 2 and
+3 are built; Phases 4–6 are not, and are listed so the boundary is explicit rather than
 implied.
 
 Legend: **Done** — built and covered by a test or an acceptance check.
@@ -66,18 +66,46 @@ classification call. Here it is decided by rules and an adjudicator returning
 `ADVERSARIAL` is refused. Asking a model whether a prompt is manipulating a model hands
 the attacker the judge. Reasoning and cost in `DECISIONS.md` D19.
 
-## Phases 3–6 — not built
+## Phase 3 — The auto-labeling pipeline
+
+| # | Requirement | Status | Where |
+|---|---|---|---|
+| 1 | Reference answer from a strong model with chain-of-thought | **Partial** | `qwen3.5:9b`; CoT ships behind `--deep` but is not the default. See note below |
+| 1 | For factual questions, verify against source data if available | **Seam only** | No knowledge base exists here; `source_verified` stays `null`, and the acceptance run asserts no case claims otherwise |
+| 1 | For subjective questions, generate a quality rubric instead | Done | `SUBJECTIVE_FEATURES`; 12 of 30 live cases are rubric-based |
+| 1 | Store both the reference and the rubric | Done | `Golden`; a case with neither is refused at construction |
+| 2 | Expected quality score 1–5 | Done | Median across N runs |
+| 2 | Expected behaviour: answer / refuse / clarify | Done | `ExpectedBehaviour`, rules win for adversarial |
+| 2 | Key assertions the response must contain | Done | Only phrases every run proposed |
+| 2 | Assertions the response must NOT contain (hallucination traps) | Done | Validated against the reference; three incoherent ones caught live |
+| 2 | Difficulty and category from the classifier | Done | Carried from the Phase 2 annotation |
+| 3 | High confidence auto-adds; low confidence routes to human review | Done | 16 accepted, 14 queued in the live run |
+| 3 | Confidence from agreement between multiple labelling runs | Done | 3 seeded runs at temperature 0.7 — see D22 for why temperature 0 would not work |
+| 4 | Skip near-duplicates against existing cases (cosine > 0.92) | Done | `labeling/dedup.py`, the guide's threshold |
+| 4 | Track which clusters are well represented and which are sparse | Done | `labeling/coverage.py` |
+| 4 | Prioritise generation for under-represented categories | Done | Deficit ordering *is* the priority |
+
+### The two partials
+
+**Chain-of-thought is not the default.** It works, and it is one flag away. The first
+acceptance run lost 40% of its candidates to empty responses because deliberation consumed
+the token budget; a larger budget fixes that completely, at 18× the time. Only the cost was
+measured — never the quality benefit — so defaulting to the slow path would be an expensive
+choice made on an unmeasured belief. Full reasoning and numbers in `DECISIONS.md` D24.
+
+**Source verification is an interface, not an implementation.** The guide qualifies it with
+"if available", and here it is not: the corpus is generated and has no knowledge base behind
+it. `source_verified` is tri-state, so `null` records *not checked* rather than claiming a
+check that failed, and the acceptance run asserts zero cases claim verification.
+
+## Phases 4–6 — not built
 
 | Phase | Requirement | Status |
 |---|---|---|
-| 3 | Golden answers with chain-of-thought; rubrics for subjective questions | Not built |
-| 3 | Multi-dimensional labels: expected quality, expected behaviour, required and forbidden assertions | Not built |
-| 3 | Confidence-based routing to a human review queue | Not built |
-| 3 | Near-duplicate dedup against existing eval cases (cosine > 0.92); coverage metrics | Not built |
 | 4 | Eval harness against any model endpoint; per-category / per-difficulty report | Not built |
 | 4 | Regression detection against the previous run | Not built |
 | 4 | Dataset growth, coverage heatmap, freshness | **Groundwork only** — `first_seen_at` and `CorpusStats` exist and are tested; no dashboard |
-| 5 | Curation dashboard, review queue, inter-annotator agreement | Not built |
+| 5 | Curation dashboard, review queue, inter-annotator agreement | **Partial** — the review queue is built, stored and CLI-visible; there is no UI and no inter-annotator agreement |
 | 5 | Containerize and schedule nightly | **Partial** — `compose.yaml` runs the pipeline; no scheduler |
 | 6 | Demo recording, portfolio narrative | Not built |
 

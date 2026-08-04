@@ -15,24 +15,26 @@ the eval dataset as a *data supply problem*: mine what already happened.
 > calls a paid API: Phase 1 needs no model at all, and Phase 2 runs `embeddinggemma` and
 > `nemotron-3-nano:4b` through a loopback Ollama.
 
-## Status: Phases 1 and 2 complete
+## Status: Phases 1, 2 and 3 complete
 
-**582 tests with no services and no network required.** With PostgreSQL and Ollama
-reachable the suite is 640 — the extra 58 are the two store contracts run against a real
-database and the embedder, judge and clustering tests run against real local models. Same
-test bodies, so nothing can drift.
+**767 tests with no services and no network required.** With PostgreSQL and Ollama
+reachable the suite is 849 — the extra 82 are the three store contracts run against a real
+database and the embedder, judge, labeller and clustering tests run against real local
+models. Same test bodies, so nothing can drift.
 
 ```bash
-uv run pytest -q                    # 582 passed, 58 skipped
-bash scripts/acceptance_phase1.sh   # ingestion, end to end against PostgreSQL 16
+uv run pytest -q                    # 767 passed, 82 skipped
+bash scripts/acceptance_phase1.sh   # ingestion, against PostgreSQL 16
 bash scripts/acceptance_phase2.sh   # classification, against PostgreSQL and Ollama
+bash scripts/acceptance_phase3.sh   # labelling, against PostgreSQL and Ollama
 ```
 
 | Phase | What it does | Status |
 |---|---|---|
 | 1 | Ingestion and normalization: schema, adapters, redaction, dedup, sampling | **Done** — [evidence](docs/PHASE_1_EVIDENCE.md) |
 | 2 | The interaction classifier: clustering, edge cases, quality, difficulty | **Done** — [evidence](docs/PHASE_2_EVIDENCE.md) |
-| 3–6 | Golden answers, eval runner, curation dashboard, demo | Not built |
+| 3 | The auto-labeling pipeline: golden answers, labels, confidence routing, dedup | **Done** — [evidence](docs/PHASE_3_EVIDENCE.md) |
+| 4–6 | Eval runner and regression tracking, curation dashboard, demo | Not built |
 
 Requirement-by-requirement status is in
 [`docs/PROJECT_GUIDE_MATRIX.md`](docs/PROJECT_GUIDE_MATRIX.md).
@@ -128,6 +130,72 @@ nothing. Projecting to 32 dimensions first recovers 10–11 clusters at 0.78. No
 projection is *not* uniformly more accurate; it is robust. The measurements, including the
 case where raw wins, are in [`docs/DECISIONS.md`](docs/DECISIONS.md) D16.
 
+## What Phase 3 does
+
+Turns annotations into **labelled eval test cases**, each with a reference answer or rubric,
+multi-dimensional labels, a measured confidence, and a destination.
+
+```
+Annotation ──► Labeler (3 seeded runs) ──► labels + measured agreement
+                     │                              │
+   GoldenWriter ─────┤                    high ─────┴───── low
+   (qwen3.5:9b)      │                      │               │
+                     └──► reference|rubric  │          ReviewQueue
+                                     SelfConsistencyGate
+                                            │
+                                     NearDuplicateGate (cosine > 0.92)
+                                            │
+                                     the eval dataset ──► CoverageReport
+```
+
+A live run over 30 candidates: **16 accepted, 14 sent to review, 0 lost.**
+
+### The consistency gate earns its keep
+
+Every case is run against its own golden answer before it is stored. A case whose
+assertions its own reference cannot satisfy would fail *every* model forever — and look
+like a model regression every single time. The live run caught three:
+
+```
+reference answer contains forbidden text '149462'
+reference answer contains forbidden text 'April update'
+reference answer does not contain required text 'contact support'
+```
+
+The first is a `must_not_contain` assertion for a **ticket number that appears in the
+reference itself**.
+
+### Confidence is measured, and it takes real work to measure
+
+Temperature-0 judging returns byte-identical output, so "agreement between multiple runs"
+would be trivially 1.0 — a gate that always opens. Labelling therefore runs three times at
+temperature 0.7 with fixed seeds: verified to disagree across seeds and repeat exactly per
+seed, so the number is both real and reproducible.
+
+Agreement is tracked separately for the score (±1 tolerance — it is ordinal) and the
+behaviour (exact — it is categorical), and confidence is the lower of the two. The review
+queue shows why:
+
+```
+2c00c6d52e2b…  conf 0.67 (3 runs: 5, 5, 5)  labelling runs disagreed
+```
+
+Identical scores, low confidence: the runs split on *expected behaviour*. One blended
+figure would have scored that 1.0 and auto-accepted it.
+
+### Coverage tells you what to generate next
+
+```
+  cluster   traffic    cases   deficit  label
+       -1    45.0%       10    +11.7%  novel / unclustered
+        3     5.8%        1     +2.5%  charged / twice / email
+        1    13.3%        5     -3.3%  go / dedupe / function
+        5    10.8%        6     -9.2%  declining / draft / meeting
+```
+
+Novel traffic is the most under-covered — which is the answer you want, since unclustered
+requests are the highest-value eval material in the corpus.
+
 ## Try it
 
 ```bash
@@ -151,6 +219,12 @@ uv run evalmine sample --mode signal_boosted --size 200 --out var/candidates.jso
 # nemotron-3-nano:4b pulled. Both are free.
 uv run evalmine classify --size 150 --adjudicate --out var/annotations.jsonl
 uv run evalmine runs
+
+# Phase 3: label, then inspect the dataset, the queue and the gaps
+uv run evalmine label --limit 30 --runs 3 --out var/dataset.jsonl
+uv run evalmine cases --status accepted
+uv run evalmine review
+uv run evalmine coverage
 ```
 
 Every classification step also has a deterministic offline stand-in, which is what the
@@ -202,6 +276,7 @@ corrected rather than the code softened, are in [`docs/DECISIONS.md`](docs/DECIS
 | `evalmine/embedding/` | embedder protocol, deterministic fixture, Ollama |
 | `evalmine/judge/` | judge protocol, deterministic fixture, Ollama |
 | `evalmine/classify/` | clustering, naming, anomalies, difficulty, orchestration |
+| `evalmine/labeling/` | golden answers, labels, consistency gate, dedup, coverage |
 | `evalmine/redaction/` | rule set, detector protocol, redaction engine |
 | `evalmine/adapters/` | JSONL, OTLP/JSON, DB-API sources |
 | `evalmine/store/` | repository protocol, in-memory and PostgreSQL implementations |

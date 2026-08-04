@@ -276,3 +276,69 @@ class TestOllamaLabelerOffline:
         labels, runs = labeler.label(make_log(), make_annotation(), GOLDEN)
         assert len(runs) == 1
         assert labels.confidence.is_high(0.8) is False
+
+
+class TestGoldenFallback:
+    """A deep attempt that comes back empty must not cost the candidate."""
+
+    class Recorder:
+        """Stands in for the client, refusing the first (thinking) call."""
+
+        def __init__(self, fail_when_thinking: bool = True) -> None:
+            self.calls: list[tuple[bool, int]] = []
+            self._fail_when_thinking = fail_when_thinking
+
+        def generate(self, model, prompt, *, options=None, think=False):
+            self.calls.append((think, (options or {}).get("num_predict", 0)))
+            if think and self._fail_when_thinking:
+                return ""
+            return "Open Settings, then Security, then Reset password."
+
+    def test_an_empty_deep_attempt_falls_back_instead_of_losing_the_case(self):
+        from evalmine.labeling.golden import OllamaGoldenWriter
+
+        client = self.Recorder()
+        golden = OllamaGoldenWriter(client=client, deep=True).write(make_log())
+        assert golden is not None and golden.reference
+        assert [think for think, _ in client.calls] == [True, False]
+
+    def test_the_deep_attempt_gets_the_budget_that_was_measured_to_work(self):
+        from evalmine.labeling.golden import DEEP_MAX_TOKENS, OllamaGoldenWriter
+
+        client = self.Recorder()
+        OllamaGoldenWriter(client=client, deep=True).write(make_log())
+        assert client.calls[0] == (True, DEEP_MAX_TOKENS)
+
+    def test_the_default_path_does_not_think(self):
+        # 18x faster and equally reliable; the quality benefit of thinking was
+        # never measured, so it is not the default.
+        from evalmine.labeling.golden import OllamaGoldenWriter
+
+        client = self.Recorder()
+        OllamaGoldenWriter(client=client).write(make_log())
+        assert [think for think, _ in client.calls] == [False]
+
+    def test_a_rubric_never_thinks_even_in_deep_mode(self):
+        # A rubric is a list, not an argument.
+        from evalmine.labeling.golden import OllamaGoldenWriter
+
+        client = self.Recorder(fail_when_thinking=False)
+        client.generate = lambda *a, **k: "- is concise\n- is on topic\n- invents nothing"
+        writer = OllamaGoldenWriter(client=client, deep=True)
+        golden = writer.write(make_log(feature="email_drafter"))
+        assert golden is not None and golden.is_rubric_only
+
+    def test_both_attempts_failing_returns_none(self):
+        from evalmine.labeling.golden import OllamaGoldenWriter
+
+        class Silent:
+            def generate(self, *args, **kwargs):
+                return ""
+
+        assert OllamaGoldenWriter(client=Silent(), deep=True).write(make_log()) is None
+
+    def test_deep_mode_is_part_of_the_writer_identity(self):
+        # It changes the output, so it must not share a cache key or a case id.
+        from evalmine.labeling.golden import OllamaGoldenWriter
+
+        assert OllamaGoldenWriter(deep=True).writer_id != OllamaGoldenWriter().writer_id

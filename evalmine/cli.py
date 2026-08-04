@@ -108,6 +108,44 @@ def build_parser() -> argparse.ArgumentParser:
 
     runs_parser = subparsers.add_parser("runs", help="show a stored classification run")
     runs_parser.add_argument("--run-id", help="defaults to the most recent run")
+
+    label_parser = subparsers.add_parser(
+        "label", help="turn classified interactions into labelled eval cases"
+    )
+    label_parser.add_argument("--run-id", help="classification run; defaults to the latest")
+    label_parser.add_argument("--limit", type=int, default=100)
+    label_parser.add_argument(
+        "--runs", type=int, default=3,
+        help="labelling passes per case; agreement between them is the confidence",
+    )
+    label_parser.add_argument("--confidence-threshold", type=float, default=0.75)
+    label_parser.add_argument("--duplicate-threshold", type=float, default=0.92)
+    label_parser.add_argument("--labeler", choices=("fixture", "ollama"), default="ollama")
+    label_parser.add_argument("--golden", choices=("fixture", "ollama"), default="ollama")
+    label_parser.add_argument(
+        "--deep",
+        action="store_true",
+        help="generate reference answers with chain-of-thought: ~18x slower, "
+             "and the quality benefit is unmeasured (see DECISIONS D24)",
+    )
+    label_parser.add_argument("--embedder", choices=("fixture", "ollama"), default="ollama")
+    label_parser.add_argument("--edge-cases-only", action="store_true")
+    label_parser.add_argument("--out", type=Path, help="write the dataset as JSONL")
+
+    cases_parser = subparsers.add_parser("cases", help="the eval dataset")
+    cases_parser.add_argument("--status", choices=("accepted", "review", "rejected"))
+    cases_parser.add_argument(
+        "--difficulty", choices=("simple", "moderate", "hard", "adversarial")
+    )
+    cases_parser.add_argument("--limit", type=int)
+    cases_parser.add_argument("--out", type=Path)
+
+    subparsers.add_parser("review", help="the human review queue")
+
+    coverage_parser = subparsers.add_parser(
+        "coverage", help="which traffic clusters the dataset under-covers"
+    )
+    coverage_parser.add_argument("--run-id", help="classification run; defaults to the latest")
     return parser
 
 
@@ -126,6 +164,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _classify(args)
         if args.command == "runs":
             return _runs(args)
+        if args.command == "label":
+            return _label(args)
+        if args.command == "cases":
+            return _cases(args)
+        if args.command == "review":
+            return _review(args)
+        if args.command == "coverage":
+            return _coverage(args)
         return _stats(args)
     except UsageError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -440,6 +486,196 @@ def _as_json(log: InteractionLog) -> dict:
         "redaction_policy": log.redaction.policy_id if log.redaction else None,
     }
 
+
+
+# ---------------------------------------------------------------- phase 3
+
+
+def _eval_cases(args):
+    from evalmine.store.evalcases_postgres import PostgresEvalCaseRepository
+
+    if not args.dsn:
+        raise UsageError(f"this command needs a log store; pass --dsn or set ${DSN_ENV}")
+    return PostgresEvalCaseRepository(args.dsn)
+
+
+def _make_embedder(choice: str):
+    from evalmine.embedding.fixture import HashingEmbedder
+    from evalmine.embedding.ollama import OllamaEmbedder
+
+    return HashingEmbedder() if choice == "fixture" else OllamaEmbedder()
+
+
+def _label(args) -> int:
+    from evalmine.labeling.golden import FixtureGoldenWriter, OllamaGoldenWriter
+    from evalmine.labeling.labeler import FixtureLabeler, OllamaLabeler
+    from evalmine.labeling.pipeline import LabelPipeline
+
+    annotations_store = _annotations(args)
+    run = (
+        annotations_store.get_run(args.run_id) if args.run_id else annotations_store.latest_run()
+    )
+    if run is None:
+        raise UsageError("no classification run found; run `evalmine classify` first")
+
+    annotations = annotations_store.annotations(
+        run.run_id, edge_cases_only=args.edge_cases_only
+    )[: args.limit]
+    if not annotations:
+        raise UsageError(f"run {run.run_id} has no annotations to label")
+
+    logs = _repository(args)
+    by_id = {stored.log.log_id: stored.log for stored in logs.query()}
+    pairs = [
+        (by_id[annotation.log_id], annotation)
+        for annotation in annotations
+        if annotation.log_id in by_id
+    ]
+
+    labeler = (
+        FixtureLabeler(runs=args.runs)
+        if args.labeler == "fixture"
+        else OllamaLabeler(runs=args.runs)
+    )
+    writer = (
+        FixtureGoldenWriter()
+        if args.golden == "fixture"
+        else OllamaGoldenWriter(deep=args.deep)
+    )
+    store = _eval_cases(args)
+    pipeline = LabelPipeline(
+        store,
+        labeler=labeler,
+        golden_writer=writer,
+        embedder=_make_embedder(args.embedder),
+        confidence_threshold=args.confidence_threshold,
+        duplicate_threshold=args.duplicate_threshold,
+    )
+    cluster_labels = {
+        cluster.cluster_id: cluster.label for cluster in annotations_store.clusters(run.run_id)
+    }
+    report = pipeline.label(pairs, cluster_labels=cluster_labels)
+
+    print(render_label(report))
+    print(render_dataset(store.stats()))
+    if args.out:
+        _write_cases(args.out, store.cases())
+        print(f"wrote {store.count()} cases to {args.out}")
+    # A run that considered records and produced nothing at all is a failure,
+    # however calmly it reported itself.
+    return 1 if report.considered and report.produced == 0 and not report.already_present else 0
+
+
+def _cases(args) -> int:
+    from evalmine.classify.models import Difficulty
+    from evalmine.labeling.models import CaseStatus
+
+    store = _eval_cases(args)
+    found = store.cases(
+        status=CaseStatus(args.status) if args.status else None,
+        difficulty=Difficulty(args.difficulty) if args.difficulty else None,
+        limit=args.limit,
+    )
+    print(render_dataset(store.stats()))
+    print(f"  showing {len(found)} case(s)")
+    for case in found[:10]:
+        expected = case.labels.expected_behaviour.value
+        print(
+            f"    {case.case_id[:12]}…  {case.difficulty.value:<12} {expected:<14} "
+            f"q{case.labels.expected_quality} "
+            f"conf {case.labels.confidence.value:.2f}  {case.prompt[:56]}"
+        )
+    if args.out:
+        _write_cases(args.out, found)
+        print(f"wrote {len(found)} cases to {args.out}")
+    return 0
+
+
+def _review(args) -> int:
+    queue = _eval_cases(args).review_queue()
+    if not queue:
+        print("review queue\n  empty")
+        return 0
+    print(f"review queue\n  {len(queue)} case(s) awaiting a human")
+    for item in queue[:20]:
+        scores = ", ".join(str(score) for score in item.run_scores)
+        print(
+            f"    {item.case_id[:12]}…  conf {item.confidence.value:.2f} "
+            f"({item.confidence.runs} runs: {scores})  {item.reason[:70]}"
+        )
+    if len(queue) > 20:
+        print(f"    ... and {len(queue) - 20} more")
+    return 0
+
+
+def _coverage(args) -> int:
+    from evalmine.labeling.coverage import coverage, render_coverage
+
+    annotations_store = _annotations(args)
+    run = (
+        annotations_store.get_run(args.run_id) if args.run_id else annotations_store.latest_run()
+    )
+    if run is None:
+        raise UsageError("no classification run found; run `evalmine classify` first")
+    rows = coverage(
+        annotations_store.clusters(run.run_id), _eval_cases(args).cases_per_cluster()
+    )
+    print(f"coverage for run {run.run_id}")
+    print(render_coverage(rows))
+    untested = [row for row in rows if row.is_untested]
+    if untested:
+        print(f"  {len(untested)} cluster(s) have no eval cases at all")
+    return 0
+
+
+def _write_cases(path: Path, cases) -> None:
+    from evalmine.labeling.pipeline import as_json
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(json.dumps(as_json(case), ensure_ascii=False) + "\n" for case in cases),
+        encoding="utf-8",
+    )
+
+
+def render_label(report) -> str:
+    lines = [
+        "label",
+        f"  considered      {report.considered}",
+        f"  accepted        {report.accepted}",
+        f"  sent to review  {report.queued_for_review} "
+        f"({report.inconsistent} inconsistent, {report.low_confidence} low confidence)",
+        f"  duplicates      {report.duplicates}",
+        f"  already present {report.already_present}",
+        f"  no golden       {report.no_golden}",
+    ]
+    if report.rejection_samples:
+        lines.append("  sample of rejections:")
+        for sample in report.rejection_samples[:5]:
+            lines.append(f"    {sample}")
+    return "\n".join(lines)
+
+
+def render_dataset(stats) -> str:
+    if not stats.total:
+        return "dataset\n  empty"
+    lines = [
+        "dataset",
+        f"  cases           {stats.total}",
+        f"  accepted        {stats.accepted} ({_share(stats.accepted, stats.total)})",
+        f"  in review       {stats.in_review} ({_share(stats.in_review, stats.total)})",
+        f"  adversarial     {stats.adversarial}",
+        f"  rule-decided    {stats.rules_decided} behaviours",
+        f"  mean confidence {stats.mean_confidence:.2f}",
+    ]
+    for title, rows in (
+        ("by difficulty", stats.by_difficulty),
+        ("by expected behaviour", stats.by_behaviour),
+    ):
+        lines.append(f"  {title}")
+        for name, count in rows:
+            lines.append(f"    {name:<20} {count:>6}  {_share(count, stats.total)}")
+    return "\n".join(lines)
 
 if __name__ == "__main__":
     raise SystemExit(main())
