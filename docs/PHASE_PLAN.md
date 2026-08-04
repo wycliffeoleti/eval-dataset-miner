@@ -1,0 +1,62 @@
+# Phase Plan
+
+Implements BASWE Project 13 in order. Each phase ends with RED/GREEN test evidence, a
+`PHASE_N_EVIDENCE.md`, a clean tree, and a commit on its own branch. A phase is done
+when its exit criterion — a command with an exit code — passes, not when it looks done.
+
+## Status
+
+| Phase | Scope | Exit criterion | Status |
+|---|---|---|---|
+| 1 | Log schema, source adapters, PII redaction, dedup, log store, sampling strategies | `uv run pytest tests/phase1 -q` **and** `scripts/acceptance_phase1.sh` | **Done** — [evidence](PHASE_1_EVIDENCE.md) |
+| 2 | Embedding + HDBSCAN clustering, outlier detection, LLM-as-judge quality scoring, difficulty estimator | not started | — |
+| 3 | Golden answers, multi-dimensional labels, confidence routing, near-duplicate dedup against existing eval cases | not started | — |
+| 4 | Eval harness, regression detection, dataset growth tracking | not started | — |
+| 5 | Curation dashboard, review queue, nightly schedule | not started | — |
+| 6 | Demo recording, portfolio narrative | not started | — |
+
+Only Phase 1 is in scope for this build.
+
+## What exists now
+
+323 tests, no network and no services required. All of it runs with no virtualenv beyond
+pytest — the ingestion layer has zero runtime dependencies, standard library only.
+PostgreSQL is an optional extra because it is a service rather than a library.
+
+| Module | Tests |
+|---|---|
+| `core/models.py` + `clock.py` | 34 — tz normalisation, the synthetic and redaction invariants, failed-call handling |
+| `core/fingerprint.py` | 20 — canonicalisation, field-boundary forgery, frozen vectors |
+| `core/validation.py` | 31 — six timestamp encodings, coercion, every rejection path |
+| `redaction/` | 43 — each rule, Luhn, idempotence, overlap resolution, policy loading |
+| `adapters/jsonl.py` | 13 — line and array forms, field mapping, malformed input |
+| `adapters/otel.py` | 17 — gen_ai conventions, both content shapes, status mapping, span selection |
+| `adapters/sqlsource.py` | 11 — DB-API reads, batching, connection lifetime |
+| `store/` | 28 × 2 backends — the repository contract |
+| `core/sampling.py` | 57 — three modes, allocation properties, determinism, order-independence |
+| `pipeline/ingest.py` | 21 — orchestration, dedup, rejection handling, freshness |
+| `fixtures/generator.py` | 29 — determinism, distribution shape, cross-encoding identity |
+| `cli.py` | 21 — commands, usage errors, report rendering |
+
+## Test discipline
+
+Record a failing test first, make the smallest change that passes it, then refactor with
+the tests still green. Keep deterministic vectors for fingerprints. Mark synthetic
+inputs as synthetic — here the schema enforces it.
+
+Three tests were corrected during the build rather than the code being softened. Each is
+a case where the assertion encoded an intuition the implementation was right to
+contradict, and each is written up in `DECISIONS.md` (D7, D8, D9). Never weaken a test to
+make a criterion pass; if a criterion turns out to be wrong, record why and stop.
+
+Two genuine implementation bugs were found by the tests and fixed, not worked around:
+a percentile threshold that used `>=` and so marked an entire tie-heavy corpus as slow
+(D6), and a generator whose prompt space was small enough that 79% of its output
+deduplicated away (D10).
+
+## Operating boundaries
+
+Paid APIs, network egress beyond package installs and the `postgres:16` image pull,
+real user data, deployment, and any external service all require explicit authorisation
+and are not implied by any phase above. Phase 1 needs no model of any kind. Ollama is
+installed on the build machine and is reserved for Phase 2's judge; it is local and free.

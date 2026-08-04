@@ -1,0 +1,61 @@
+# Local stack for BASWE Project 13, Phase 1.
+#
+# PostgreSQL publishes on loopback only, and explicitly: a bare "5432:5432"
+# listens on every interface, which on a laptop on a shared network means the
+# log store -- which by design holds a normalized copy of production prompts --
+# is reachable by anyone in the room. There is no authentication here beyond the
+# password, so the loopback bind is doing real work.
+
+name: evalmine
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: evalmine
+      POSTGRES_USER: postgres
+      POSTGRES_DB: evalmine
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d evalmine"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    ports:
+      # Overridable: 5432 is usually already taken on a development machine, and
+      # an acceptance run must not depend on it being free.
+      - "127.0.0.1:${EVALMINE_PG_PORT:-55432}:5432"
+    tmpfs:
+      # Demo data only. A tmpfs makes "docker compose down" genuinely reset the
+      # stack, which matters when the whole point is re-running the pipeline.
+      - /var/lib/postgresql/data
+
+  # One-shot: applies the schema, then exits.
+  migrate:
+    build: .
+    environment:
+      EVALMINE_POSTGRES_DSN: postgresql://postgres:evalmine@postgres:5432/evalmine
+    depends_on:
+      postgres: {condition: service_healthy}
+    command: ["evalmine", "migrate"]
+
+  # The nightly job in miniature: generate a day of traffic, ingest it, report.
+  # In a real deployment the generate step is replaced by whatever writes your
+  # production logs, and this service is what cron runs.
+  miner:
+    build: .
+    environment:
+      EVALMINE_POSTGRES_DSN: postgresql://postgres:evalmine@postgres:5432/evalmine
+    depends_on:
+      postgres: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    volumes:
+      - ./var:/app/var
+    command:
+      - /bin/sh
+      - -c
+      - >-
+        evalmine generate --count 5000 --out /app/var/traffic &&
+        evalmine ingest
+        --jsonl /app/var/traffic/traffic.jsonl
+        --otel /app/var/traffic/traffic-otlp.json &&
+        evalmine stats
