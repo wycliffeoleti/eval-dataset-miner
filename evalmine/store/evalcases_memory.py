@@ -23,6 +23,10 @@ from evalmine.store.evalcases import (
 )
 
 
+def _vector(row: dict[str, Any]):
+    return np.asarray(row["embedding"], dtype=np.float64) if row["embedding"] else None
+
+
 class MemoryEvalCaseRepository:
     def __init__(self) -> None:
         self._cases: dict[str, dict[str, Any]] = {}
@@ -34,6 +38,18 @@ class MemoryEvalCaseRepository:
             # the pipeline over an unchanged corpus must add nothing.
             return False
         self._cases[case.case_id] = case_to_row(case, embedding=embedding, embedder=embedder)
+        return True
+
+    def update(self, case: EvalCase) -> bool:
+        existing = self._cases.get(case.case_id)
+        if existing is None:
+            return False
+        # The embedding and its embedder are preserved: curation changes labels
+        # and status, never what the case is about, so re-embedding would be
+        # wasted work and would silently re-key duplicate detection.
+        self._cases[case.case_id] = case_to_row(
+            case, embedding=_vector(existing), embedder=existing["embedder"]
+        )
         return True
 
     def get(self, case_id: str) -> EvalCase | None:

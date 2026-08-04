@@ -15,9 +15,12 @@ dependencies = [
 
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.1,<4"]
+# The curation dashboard. Optional because everything except the UI works
+# without it, and the service layer it renders is tested independently.
+dashboard = ["streamlit>=1.28,<2"]
 
 [dependency-groups]
-dev = ["pytest>=8.0,<9", "psycopg[binary]>=3.1,<4"]
+dev = ["pytest>=8.0,<9", "psycopg[binary]>=3.1,<4", "streamlit>=1.28,<2"]
 
 [project.scripts]
 evalmine = "evalmine.cli:main"

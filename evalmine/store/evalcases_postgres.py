@@ -58,6 +58,22 @@ class PostgresEvalCaseRepository:
             )
             return cursor.rowcount == 1
 
+    def update(self, case: EvalCase) -> bool:
+        # Embedding and embedder are left alone: curation changes labels and
+        # status, never what the case is about.
+        row = case_to_row(case, embedding=None, embedder="")
+        mutable = [
+            column for column in _CASE_COLUMNS.split(", ")
+            if column not in {"case_id", "embedding", "embedder"}
+        ]
+        assignments = ", ".join(f"{column} = %s" for column in mutable)
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"UPDATE eval_cases SET {assignments} WHERE case_id = %s",
+                tuple(_bind(column, row[column]) for column in mutable) + (case.case_id,),
+            )
+            return cursor.rowcount == 1
+
     def get(self, case_id: str) -> EvalCase | None:
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute(

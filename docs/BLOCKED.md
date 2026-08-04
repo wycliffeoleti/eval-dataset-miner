@@ -1,6 +1,6 @@
 # Blocked
 
-Nothing is blocked. Phases 1 through 4 are complete and all eight exit criteria pass.
+Nothing is blocked. Phases 1 through 5 are complete and all ten exit criteria pass.
 
 ## Things that would need authorisation before anyone starts them
 
@@ -42,6 +42,13 @@ These are honest gaps, not blockers.
 - **91% of the generated corpus classifies as `simple`.** A property of the templates, not
   of the estimator; real traffic would spread wider. Flagged because it is the one number
   in the Phase 2 evidence that flatters the system.
+- **One human, two reviewer names.** `ada` and `grace` are identities in an acceptance
+  script. The multi-reviewer path and the κ maths are real and exercised; the reviewers are
+  not, so the agreement figure demonstrates the metric rather than measuring a team.
+- **The schedule itself is untested.** Cron and systemd units are documented and unrun. What
+  is verified is the job they invoke (D35).
+- **The dashboard has no authentication.** Compose binds it to loopback for that reason.
+  Anyone who can reach it can reject test cases as any name they type.
 - **The eval dataset is 15 accepted cases, 96% of them `simple`.** Every number in the
   Phase 4 evidence demonstrates machinery rather than evaluating a model, and a 38.5% pass
   rate over 13 easy cases should not be read as a model result.

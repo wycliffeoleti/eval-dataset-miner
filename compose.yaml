@@ -1,12 +1,15 @@
-# Local stack for BASWE Project 13, Phase 1.
+# Local stack for BASWE Project 13.
 #
 # PostgreSQL publishes on loopback only, and explicitly: a bare "5432:5432"
 # listens on every interface, which on a laptop on a shared network means the
 # log store -- which by design holds a normalized copy of production prompts --
-# is reachable by anyone in the room. There is no authentication here beyond the
-# password, so the loopback bind is doing real work.
+# is reachable by anyone in the room. The dashboard is bound the same way; it
+# has no authentication and it can reject test cases.
 
 name: evalmine
+
+x-store: &store
+  EVALMINE_POSTGRES_DSN: postgresql://postgres:evalmine@postgres:5432/evalmine
 
 services:
   postgres:
@@ -16,7 +19,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_DB: evalmine
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d evalmine"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d evalmine"]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -32,19 +35,20 @@ services:
   # One-shot: applies the schema, then exits.
   migrate:
     build: .
-    environment:
-      EVALMINE_POSTGRES_DSN: postgresql://postgres:evalmine@postgres:5432/evalmine
+    environment: *store
     depends_on:
       postgres: {condition: service_healthy}
     command: ["evalmine", "migrate"]
 
-  # The nightly job in miniature: generate a day of traffic, ingest it, report.
-  # In a real deployment the generate step is replaced by whatever writes your
-  # production logs, and this service is what cron runs.
-  miner:
+  # The nightly job. Runs the whole pipeline once and exits, so cron and systemd
+  # can schedule it rather than this re-implementing them. See docs/SCHEDULING.md.
+  #
+  # `--offline` keeps the containerised run self-contained: models live on the
+  # host's Ollama, not in this network. Drop it and set EVALMINE_OLLAMA_HOST to
+  # use the real ones.
+  nightly:
     build: .
-    environment:
-      EVALMINE_POSTGRES_DSN: postgresql://postgres:evalmine@postgres:5432/evalmine
+    environment: *store
     depends_on:
       postgres: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}
@@ -54,8 +58,29 @@ services:
       - /bin/sh
       - -c
       - >-
-        evalmine generate --count 5000 --out /app/var/traffic &&
-        evalmine ingest
+        evalmine generate --count 3000 --out /app/var/traffic &&
+        python -m evalmine.pipeline.nightly --offline
         --jsonl /app/var/traffic/traffic.jsonl
-        --otel /app/var/traffic/traffic-otlp.json &&
-        evalmine stats
+        --otel /app/var/traffic/traffic-otlp.json
+        --sample-size 120 --label-limit 40
+
+  # The curation dashboard. Loopback-bound: it has no authentication and it can
+  # reject test cases.
+  dashboard:
+    build:
+      context: .
+      args:
+        EXTRAS: dashboard
+    environment: *store
+    depends_on:
+      postgres: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    ports:
+      - "127.0.0.1:${EVALMINE_DASHBOARD_PORT:-8501}:8501"
+    command:
+      - streamlit
+      - run
+      - evalmine/curation/app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+      - --server.headless=true

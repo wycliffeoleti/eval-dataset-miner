@@ -569,3 +569,106 @@ helpful can score identically to one that did neither.
 `compliant` paired with `refusing` models exactly that trade, and produces a diff with new
 failures and new passes at once. It is the only configuration that tests the detector's
 actual job.
+
+---
+
+## D32 — No unattributed review, enforced three times
+
+`Review` cannot be constructed without a reviewer, `reviews.reviewer` carries
+`CHECK (reviewer <> '')`, and the dashboard disables every action button until a name is
+entered.
+
+**Why three.** Each covers a different way the rule erodes. The type stops a caller
+forgetting; the constraint stops a writer that bypasses Python; the disabled button stops a
+reviewer who has not noticed they are anonymous. A dataset where nobody can tell who
+approved what is not auditable, and auditability is the entire justification for a review
+queue existing — the queue's whole purpose is that a human took responsibility for a
+decision the machine was unsure about.
+
+---
+
+## D33 — An annotation does not resolve the queue entry
+
+`approve`, `edit` and `reject` settle a case and remove it from the queue. `annotate` does
+neither.
+
+**Why.** Leaving a comment is not deciding. If a note resolved the entry, a reviewer
+thinking out loud would empty the queue without anything having been settled, and the
+backlog would look handled while nothing was. It also keeps the throughput figures honest:
+annotations count as work done and not as cases resolved.
+
+---
+
+## D34 — Agreement is Cohen's κ, and κ is undefined rather than perfect
+
+Both raw agreement and κ are reported. When two reviewers show no variance — both approving
+everything — κ is reported as **undefined with a reason**, never as 1.0.
+
+**Why κ at all.** Two reviewers who each approve 95% of what they see agree about 90% of the
+time while agreeing on nothing informative. The percentage says they are aligned; κ says the
+alignment is what chance would have produced anyway. The acceptance run shows the gap on
+real data: raw 0.67, κ 0.50 — half the apparent agreement was chance.
+
+**Why undefined rather than 1.0.** With a single label used throughout there is no variance
+for the chance correction to work against, and the formula degenerates. Printing 1.0 there
+would report flawless alignment precisely in the case where the reviewers have demonstrated
+nothing at all — the same false comfort the metric exists to puncture, wearing a different
+costume.
+
+**Cost.** The headline agreement figure reads worse than a percentage would, and reads badly
+out of context. Accepted: the alternative is a number that flatters.
+
+---
+
+## D35 — A one-shot nightly job, not a cron daemon in a container
+
+`python -m evalmine.pipeline.nightly` runs the pipeline once and exits. Cron and systemd
+invocations are documented in `docs/SCHEDULING.md`; the Compose `nightly` service runs the
+same one-shot command.
+
+**Why not what the guide literally says.** A `crond` container would be closer to the
+wording and would ship untested: nothing can verify a schedule without waiting for the
+clock, so the one part that could actually be broken on a given morning would be the one
+part never exercised. A one-shot process is executed directly by the acceptance run — twice,
+to prove the second night adds nothing.
+
+**Why not a sleep loop.** It reimplements cron badly: no catch-up after downtime, no jitter,
+and it must stay alive to do nothing. `systemd`'s `Persistent=true` and
+`RandomizedDelaySec` are two lines of config against a rewrite that would be worse.
+
+---
+
+## D36 — The dashboard is a shell, and `AppTest` drives the real one
+
+All logic lives in `CurationService`; `curation/app.py` renders. The Streamlit app is then
+tested through `streamlit.testing.v1.AppTest`, which executes the actual script headlessly.
+
+**Why not just test the service.** That was the fallback, and it leaves the one surface a
+reviewer actually touches uncovered — where a disabled-button condition, a wrong session
+key or a callback wired to the wrong case id would never be caught. `AppTest` clicks the
+real buttons: approving through the UI is asserted to change the stored case.
+
+The app runs itself under `if __name__ == "__main__"`, because Streamlit and `AppTest`
+execute the file as a script while a plain `import` of its constants must not stand up a
+database.
+
+**Cost.** Streamlit becomes a test dependency, and `AppTest` is tied to Streamlit's
+internals in a way a UI-framework upgrade could break. Worth it: an untested UI is a UI that
+silently stops working.
+
+---
+
+## D37 — `update` is a separate verb from `add`
+
+`EvalCaseRepository.add` is first-write-wins; `update` replaces an existing case and returns
+`False` if it is absent.
+
+**Why not one upsert.** Idempotency is load-bearing everywhere else — the labelling pipeline
+depends on `add` never overwriting, which is what makes a re-run free. Curation is the one
+place a stored case is *meant* to change. Giving that its own verb keeps the guarantee
+intact where it matters and makes the exception visible at every call site rather than
+hidden in a flag.
+
+`update` deliberately preserves the stored embedding: curation changes labels and status,
+never what the case is about, so re-embedding would be wasted work and would silently re-key
+duplicate detection.

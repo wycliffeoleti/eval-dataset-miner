@@ -12,20 +12,22 @@ when its exit criterion — a command with an exit code — passes, not when it 
 | 2 | Embedding + HDBSCAN clustering, outlier detection, LLM-as-judge quality scoring, difficulty estimator | `uv run pytest tests/phase2 -q` **and** `scripts/acceptance_phase2.sh` | **Done** — [evidence](PHASE_2_EVIDENCE.md) |
 | 3 | Golden answers, multi-dimensional labels, confidence routing, near-duplicate dedup against existing eval cases | `uv run pytest tests/phase3 -q` **and** `scripts/acceptance_phase3.sh` | **Done** — [evidence](PHASE_3_EVIDENCE.md) |
 | 4 | Eval harness, regression detection, dataset growth tracking | `uv run pytest tests/phase4 -q` **and** `scripts/acceptance_phase4.sh` | **Done** — [evidence](PHASE_4_EVIDENCE.md) |
-| 5 | Curation dashboard, review queue, nightly schedule | not started | — |
+| 5 | Curation dashboard, review queue, nightly schedule | `uv run pytest tests/phase5 -q` **and** `scripts/acceptance_phase5.sh` | **Done** — [evidence](PHASE_5_EVIDENCE.md) |
 | 6 | Demo recording, portfolio narrative | not started | — |
 
-Phases 1 through 4 are built. Phases 5 and 6 are not.
+Phases 1 through 5 are built. Phase 6 is the demo recording and narrative.
 
 ## What exists now
 
-**889 tests with no services running; 975 with PostgreSQL and Ollama reachable.** The
+**956 tests with no services running; 1048 with PostgreSQL and Ollama reachable.** The
 difference is the three store contracts run against a real database and the embedder,
 judge, labeller and clustering tests run against real local models — the same test bodies,
 not a weaker set.
 
-Phase 1 is standard library only. Phases 2 and 3 add numpy and scikit-learn, and nothing
-else: HDBSCAN ships inside scikit-learn, and Ollama is reached over stdlib urllib.
+Phase 1 is standard library only. Phases 2 through 4 add numpy and scikit-learn, and
+nothing else: HDBSCAN ships inside scikit-learn, and Ollama is reached over stdlib urllib.
+Phase 5 adds Streamlit as an optional extra — everything but the dashboard works without it,
+and the service the dashboard renders is tested independently.
 
 | Module | Tests |
 |---|---|
@@ -57,6 +59,10 @@ else: HDBSCAN ships inside scikit-learn, and Ollama is reached over stdlib urlli
 | `evaluate/runner.py` + `regression.py` | 43 — breakdowns, repeat-run stability, both-direction diffs |
 | `evaluate/growth.py` | 8 — freshness from traffic time, unmeasurable is not zero |
 | `cli.py` (phase 4) | 20 — target specs, report rendering |
+| `curation/service.py` + `models.py` | 40 — attribution, actions, queue context, explorer |
+| `curation/agreement.py` | 12 — raw vs kappa, undefined kappa, throughput |
+| `curation/app.py` | 21 — the real Streamlit app, driven headlessly by AppTest |
+| `store/reviews*.py` | 6 × 2 backends — the review contract |
 
 ## Test discipline
 

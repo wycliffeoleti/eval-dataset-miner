@@ -1,8 +1,8 @@
 # Project guide matrix
 
 Every requirement in the BASWE Project 13 build guide, and its status here. Phases 1
-through 4 are built; Phases 5 and 6 are not, and are listed so the boundary is explicit
-rather than implied.
+through 5 are built. Phase 6 is the demo recording and portfolio narrative, which is
+Wycliffe's to make.
 
 Legend: **Done** — built and covered by a test or an acceptance check.
 **Not built** — out of scope for this build.
@@ -117,13 +117,37 @@ check that failed, and the acceptance run asserts zero cases claim verification.
 | 3 | Freshness: share from the last 30 days of traffic | Done | From `occurred_at`, not `created_at` |
 | 3 | …as a dashboard | **Report, not a UI** | Built as `evalmine growth`; the Streamlit UI is Phase 5's item |
 
-## Phases 5–6 — not built
+## Phase 5 — The curation dashboard
+
+| # | Requirement | Status | Where |
+|---|---|---|---|
+| 1 | Browse test cases by category, difficulty and quality | Done | `service.explore`, explorer tab |
+| 1 | View the full interaction: prompt, response, labels | Done | Queue and explorer render prompt, reference or rubric, labels, assertions |
+| 1 | Approve, edit or reject auto-generated labels | Done | `CurationService`; all three verified against the database |
+| 1 | Add manual annotations or notes | Done | Notes on every action; an annotation alone does not resolve (D33) |
+| 2 | Low-confidence auto-labels land in a review queue | Done | Built in Phase 3, worked here |
+| 2 | Show the candidate, its labels and confidence scores | Done | `confidence 0.67 from 3 runs (scores: 5, 4, 2)` |
+| 2 | Show similar existing test cases for context | Done | `service.similar_to`, reusing the Phase 3 cosine gate at a neighbour threshold |
+| 2 | Quick-action buttons | Done | Approve, reject, edit, annotate |
+| 2 | Track reviewer throughput | Done | Counts, actions and median time in queue, per reviewer |
+| 2 | Track inter-annotator agreement | Done | Raw 0.67 and Cohen's κ 0.50 on real overlapping reviews (D34) |
+| 3 | Compose: log store, classification, labeling, eval runner, dashboard | Done | `postgres`, `migrate`, `nightly`, `dashboard`; both images build |
+| 3 | Nightly cron running the full pipeline | **One-shot job + documented schedule** | `pipeline/nightly.py`; cron, systemd and Compose forms in `docs/SCHEDULING.md`. See D35 |
+
+### The deviation
+
+The guide asks for a cron job inside Compose. This ships the *job* — a one-shot process that
+ingests, classifies, labels, deduplicates and exits — with cron and systemd invocations
+documented rather than a `crond` container. A schedule cannot be verified without waiting
+for the clock, so a cron container would have made the one part that could break on a given
+morning the one part never exercised. The acceptance run executes the job directly, twice,
+to prove the second night adds nothing.
+
+## Phase 6 — not built
 
 | Phase | Requirement | Status |
 |---|---|---|
-| 5 | Curation dashboard, review queue, inter-annotator agreement | **Partial** — the review queue is built, stored and CLI-visible; there is no UI and no inter-annotator agreement |
-| 5 | Containerize and schedule nightly | **Partial** — `compose.yaml` runs the pipeline; no scheduler |
-| 6 | Demo recording, portfolio narrative | Not built |
+| 6 | Demo recording, portfolio narrative | Not built — the recording is Wycliffe's |
 
 ## Deviations from the guide
 
