@@ -15,7 +15,7 @@ the eval dataset as a *data supply problem*: mine what already happened.
 > calls a paid API: Phase 1 needs no model at all, and Phase 2 runs `embeddinggemma` and
 > `nemotron-3-nano:4b` through a loopback Ollama.
 
-## Status: Phases 1 through 5 complete — the loop runs unattended
+## Status: complete — all six phases
 
 **956 tests with no services and no network required.** With PostgreSQL and Ollama
 reachable the suite is 1048 — the extra 92 are the five store contracts run against a real
@@ -38,7 +38,7 @@ bash scripts/acceptance_phase5.sh   # curation, dashboard and the nightly job
 | 3 | The auto-labeling pipeline: golden answers, labels, confidence routing, dedup | **Done** — [evidence](docs/PHASE_3_EVIDENCE.md) |
 | 4 | The eval runner: scoring, regression detection, growth and freshness | **Done** — [evidence](docs/PHASE_4_EVIDENCE.md) |
 | 5 | Curation: review queue, dashboard, agreement, nightly schedule | **Done** — [evidence](docs/PHASE_5_EVIDENCE.md) |
-| 6 | Demo recording and narrative | Not built — that one's a camera, not code |
+| 6 | Demo runbook and portfolio narrative | **Done** — [runbook](docs/DEMO_RUNBOOK.md) · [narrative](docs/NARRATIVE.md) |
 
 Production logs go in one end, a runnable self-checking eval dataset comes out the other,
 and one command runs the whole thing unattended:
@@ -46,6 +46,27 @@ and one command runs the whole thing unattended:
 ```bash
 python -m evalmine.pipeline.nightly --jsonl /var/log/llm/traffic.jsonl
 ```
+
+## The numbers worth checking
+
+Each is produced by a script in this repository, against ground truth the generator records.
+
+| | |
+|---|---|
+| Prompt-injection detection over 3,744 records | **48 of 48 caught, 0 false positives** |
+| Clustering against known feature labels | **homogeneity 0.77** |
+| Regression detector, same model twice | **0 false positives** across 16 cases |
+| PII reaching the store, from sources holding 69 emails / 71 cards / 74 IPs | **0 / 0 / 0** |
+| Re-ingesting 5,000 records | **0 stored, 5,000 recognised** |
+| Signal-boosted sampling lift | **3.2×** on a corpus 8.8% troubled |
+| Judgement cache on a re-run | **127s → 8s**, zero inference calls |
+| Inter-annotator agreement | raw **0.67**, Cohen's **κ 0.50** |
+
+**There is no auto-label accuracy figure here, deliberately.** No ground truth exists for
+whether a label is *correct*, and a gold set labelled by the person who built the pipeline
+would measure their consistency rather than its accuracy.
+[`docs/NARRATIVE.md`](docs/NARRATIVE.md) says so where a reader will see it, and
+[`docs/BLOCKED.md`](docs/BLOCKED.md) lists everything else this project does not show.
 
 Requirement-by-requirement status is in
 [`docs/PROJECT_GUIDE_MATRIX.md`](docs/PROJECT_GUIDE_MATRIX.md).
