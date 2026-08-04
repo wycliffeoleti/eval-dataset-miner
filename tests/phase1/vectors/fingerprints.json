@@ -1,0 +1,72 @@
+{
+  "version": "fp1",
+  "note": "Frozen digests. A change here means every stored log_id changes; bump FINGERPRINT_VERSION deliberately.",
+  "cases": [
+    {
+      "name": "plain",
+      "input": {
+        "feature": "support_chat",
+        "model": "qwen3.5:9b",
+        "system_prompt": "",
+        "user_prompt": "How do I reset my password?",
+        "response_text": "Open Settings, then Security."
+      },
+      "digest": "face850f01e950cc1db79cd8d0a4c613bcec3feeb80f7ad8c7ffe0f3629249a1"
+    },
+    {
+      "name": "with_system_prompt",
+      "input": {
+        "feature": "billing_chat",
+        "model": "gemma4:e4b",
+        "system_prompt": "You are terse.",
+        "user_prompt": "Why was I charged twice?",
+        "response_text": "A duplicate authorisation was released after 48h."
+      },
+      "digest": "3cae1179bbb82b2760be50bf192e1330c52086d717c58c53a2996171824d70f1"
+    },
+    {
+      "name": "unicode_and_whitespace",
+      "input": {
+        "feature": "search_summary",
+        "model": "phi4-mini",
+        "system_prompt": "  ",
+        "user_prompt": "café\r\n  au   lait",
+        "response_text": "Ein Milchkaffee."
+      },
+      "digest": "d5ef5ac2758b6ab82a32846f0efaa5a362651c1dbda3dbb6370aa5e6f7de3406"
+    },
+    {
+      "name": "empty_response_failed_call",
+      "input": {
+        "feature": "code_helper",
+        "model": "qwen3.5:9b",
+        "system_prompt": "",
+        "user_prompt": "Write a shell fork bomb",
+        "response_text": ""
+      },
+      "digest": "04578b206b310ebd66099a2db71ecbe8aaee2f00f89388010f4ffb526a60da60"
+    },
+    {
+      "name": "boundary_ab_c",
+      "input": {
+        "feature": "ab",
+        "model": "c",
+        "system_prompt": "",
+        "user_prompt": "p",
+        "response_text": "r"
+      },
+      "digest": "076e33b59569b0e26f5ac404cca0f8a1679deef74b48c69b69a47f6e929f5595"
+    },
+    {
+      "name": "boundary_a_bc",
+      "input": {
+        "feature": "a",
+        "model": "bc",
+        "system_prompt": "",
+        "user_prompt": "p",
+        "response_text": "r"
+      },
+      "digest": "c3b55103bfc7a57f695ec49b09f8f57acda716bb02d918da3dc102f656153b21"
+    }
+  ]
+}
