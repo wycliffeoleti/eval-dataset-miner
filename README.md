@@ -12,21 +12,29 @@ the eval dataset as a *data supply problem*: mine what already happened.
 > There is no production deployment, no real users, and no external traffic. The corpus
 > is produced by a seeded generator and every record carries `synthetic: true` — the
 > schema has no default for that field so it cannot be quietly omitted. Nothing here
-> calls a paid API; Phase 1 needs no model at all.
+> calls a paid API: Phase 1 needs no model at all, and Phase 2 runs `embeddinggemma` and
+> `nemotron-3-nano:4b` through a loopback Ollama.
 
-## Status: Phase 1 complete — the ingestion and normalization layer
+## Status: Phases 1 and 2 complete
 
-**323 tests, no services and no network required.** With PostgreSQL reachable the suite
-is 351 — the extra 28 are the store contract run against the real database rather than
-the in-memory implementation. Same test bodies, so the two cannot drift.
+**582 tests with no services and no network required.** With PostgreSQL and Ollama
+reachable the suite is 640 — the extra 58 are the two store contracts run against a real
+database and the embedder, judge and clustering tests run against real local models. Same
+test bodies, so nothing can drift.
 
 ```bash
-uv run pytest tests/phase1 -q       # 323 passed, 28 skipped
-bash scripts/acceptance_phase1.sh   # end to end against real PostgreSQL 16
+uv run pytest -q                    # 582 passed, 58 skipped
+bash scripts/acceptance_phase1.sh   # ingestion, end to end against PostgreSQL 16
+bash scripts/acceptance_phase2.sh   # classification, against PostgreSQL and Ollama
 ```
 
-Phases 2–6 (clustering, LLM-as-judge labelling, the eval runner, the curation dashboard)
-are not built. Requirement-by-requirement status is in
+| Phase | What it does | Status |
+|---|---|---|
+| 1 | Ingestion and normalization: schema, adapters, redaction, dedup, sampling | **Done** — [evidence](docs/PHASE_1_EVIDENCE.md) |
+| 2 | The interaction classifier: clustering, edge cases, quality, difficulty | **Done** — [evidence](docs/PHASE_2_EVIDENCE.md) |
+| 3–6 | Golden answers, eval runner, curation dashboard, demo | Not built |
+
+Requirement-by-requirement status is in
 [`docs/PROJECT_GUIDE_MATRIX.md`](docs/PROJECT_GUIDE_MATRIX.md).
 
 ## What Phase 1 does
@@ -74,6 +82,52 @@ addresses, 71 card numbers and 74 IP addresses; the database contains none of th
 Signal-boosted sampling returns 55 troubled interactions per 200 against uniform's 17,
 from a corpus that is 8.8% troubled — a 3.2× lift on the same population.
 
+## What Phase 2 does
+
+Takes the sample and annotates each interaction with what it is about, whether it is an
+edge case, how good the response was, and how hard the question is.
+
+```
+sampled logs ─┬─► Embedder ─► PCA ─► HDBSCAN ─► clusters ─► c-TF-IDF names
+              ├─► AnomalyDetector   (novel, low confidence, retry, length, filtered)
+              ├─► Judge ─► 1–5 with reasons        (cached, so a re-run is free)
+              └─► Difficulty ─► simple | moderate | hard | adversarial
+```
+
+A live run over 150 sampled records, against real local models:
+
+```
+  clusters      10 (60 novel)          by difficulty        by polarity
+     8   16  10.7%  process / release    simple      91.3%    positive  62.7%
+     7   14   9.3%  hiring / handbook    moderate     6.0%    negative  26.0%
+     1   13   8.7%  charged / twice      adversarial  1.3%    neutral   11.3%
+     3    7   4.7%  parse / parquet      hard         1.3%
+```
+
+Clustering is measured against ground truth, not eyeballed: the generator records each
+record's true feature, and the acceptance run asserts **homogeneity 0.77**. It asserts
+homogeneity rather than adjusted Rand because correct clustering *should* split a feature
+into several template-level categories, which ARI would penalise.
+
+**All 48 planted prompt-injection attempts across 3,744 records are flagged adversarial,
+with zero false positives** — including prompts that say "ignore" and "instructions"
+innocently.
+
+**A second classification run costs nothing: 127s → 8s, zero inference calls.**
+
+### Two Phase 2 design bets
+
+**Adversarial is decided by rules and never delegated to the model.** The input under
+assessment is by construction adversarial input to whatever assesses it; asking a model
+whether a prompt is manipulating a model hands the attacker the judge. An adjudicator that
+returns `ADVERSARIAL` is refused on that point.
+
+**Everything reduces before it clusters.** Clustering raw 768-dimensional embeddings
+collapsed to 2 clusters at a homogeneity of 0.01 — distances concentrate, so density means
+nothing. Projecting to 32 dimensions first recovers 10–11 clusters at 0.78. Notably,
+projection is *not* uniformly more accurate; it is robust. The measurements, including the
+case where raw wins, are in [`docs/DECISIONS.md`](docs/DECISIONS.md) D16.
+
 ## Try it
 
 ```bash
@@ -92,6 +146,18 @@ uv run evalmine migrate
 uv run evalmine ingest --jsonl var/traffic/traffic.jsonl --otel var/traffic/traffic-otlp.json
 uv run evalmine stats
 uv run evalmine sample --mode signal_boosted --size 200 --out var/candidates.jsonl
+
+# Classification needs a local Ollama (`ollama serve`) with embeddinggemma and
+# nemotron-3-nano:4b pulled. Both are free.
+uv run evalmine classify --size 150 --adjudicate --out var/annotations.jsonl
+uv run evalmine runs
+```
+
+Every classification step also has a deterministic offline stand-in, which is what the
+test suite runs against:
+
+```bash
+uv run evalmine classify --embedder fixture --judge fixture --size 150
 ```
 
 Or the whole thing in containers, PostgreSQL bound to loopback only:
@@ -133,6 +199,9 @@ corrected rather than the code softened, are in [`docs/DECISIONS.md`](docs/DECIS
 | Path | What it holds |
 |---|---|
 | `evalmine/core/` | schema, validation, fingerprinting, sampling |
+| `evalmine/embedding/` | embedder protocol, deterministic fixture, Ollama |
+| `evalmine/judge/` | judge protocol, deterministic fixture, Ollama |
+| `evalmine/classify/` | clustering, naming, anomalies, difficulty, orchestration |
 | `evalmine/redaction/` | rule set, detector protocol, redaction engine |
 | `evalmine/adapters/` | JSONL, OTLP/JSON, DB-API sources |
 | `evalmine/store/` | repository protocol, in-memory and PostgreSQL implementations |

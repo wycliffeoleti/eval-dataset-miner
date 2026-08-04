@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from evalmine.classify.clustering import ClusteringConfig, ClusterResult, cluster
+from evalmine.classify.clustering import ClusteringConfig, ClusterResult, cluster, reduce
 from evalmine.classify.models import (
     NOISE_CLUSTER,
     Annotation,
@@ -244,6 +244,72 @@ class TestClusteringEdgeCases:
     def test_min_cluster_size_below_two_is_rejected(self):
         with pytest.raises(SchemaError):
             ClusteringConfig(min_cluster_size=1)
+
+
+class TestDimensionalityReduction:
+    """The defect that only showed up against a real embedding model."""
+
+    @staticmethod
+    def high_dimensional_corpus(dimensions=768, per_group=50, signal_dims=5, seed=0):
+        # The geometry real sentence embeddings have: the distinction between
+        # topics lives in a handful of directions, and the other 763 carry noise
+        # of comparable magnitude. Distances then concentrate -- every pair is
+        # about equally far apart -- and density means nothing.
+        rng = np.random.default_rng(seed)
+        blocks, truth = [], []
+        for group in range(3):
+            block = rng.normal(0, 1.0, size=(per_group, dimensions))
+            block[:, group * signal_dims : (group + 1) * signal_dims] += 6.0
+            blocks.append(block)
+            truth.extend([group] * per_group)
+        vectors = np.vstack(blocks)
+        return vectors / np.linalg.norm(vectors, axis=1, keepdims=True), truth
+
+    # The claim that raw 768-dimensional vectors *fail* to cluster is not tested
+    # here: synthetic blobs with clean offsets stay separable however many noise
+    # dimensions surround them, so this data cannot reproduce the phenomenon.
+    # It is established against real embeddings in test_clustering_ollama.py,
+    # which is where the evidence actually lives.
+
+    def test_projection_recovers_the_groups(self):
+        vectors, truth = self.high_dimensional_corpus()
+        result = cluster(vectors, ClusteringConfig(min_cluster_size=10, reduce_dimensions=32))
+        assert result.n_clusters >= 3
+        assert _homogeneity(truth, result) > 0.8
+
+    def test_projection_is_deterministic(self):
+        vectors, _ = self.high_dimensional_corpus()
+        config = ClusteringConfig(min_cluster_size=10, reduce_dimensions=32)
+        assert np.array_equal(cluster(vectors, config).labels, cluster(vectors, config).labels)
+
+    def test_low_dimensional_input_is_left_alone(self):
+        vectors = HashingEmbedder(dimensions=16).embed([f"text {index}" for index in range(80)])
+        assert reduce(vectors, 32).shape == vectors.shape
+
+    def test_too_few_samples_to_project_is_left_alone(self):
+        # PCA fitted on fewer rows than roughly twice its component count
+        # describes sampling noise, not structure.
+        vectors = HashingEmbedder(dimensions=512).embed([f"text {i}" for i in range(20)])
+        assert reduce(vectors, 32).shape == vectors.shape
+
+    def test_projected_vectors_stay_on_the_unit_sphere(self):
+        # Euclidean distance only stands in for cosine distance on unit vectors,
+        # which is the assumption HDBSCAN's metric rests on here.
+        vectors, _ = self.high_dimensional_corpus()
+        assert np.allclose(np.linalg.norm(reduce(vectors, 32), axis=1), 1.0)
+
+    def test_a_reduction_target_below_two_is_rejected(self):
+        with pytest.raises(SchemaError):
+            ClusteringConfig(reduce_dimensions=1)
+
+
+def _homogeneity(truth, result) -> float:
+    from sklearn.metrics import homogeneity_score
+
+    keep = result.labels != NOISE_CLUSTER
+    if not keep.any():
+        return 0.0
+    return float(homogeneity_score(np.array(truth)[keep], result.labels[keep]))
 
 
 class TestTokenize:

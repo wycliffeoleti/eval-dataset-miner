@@ -17,9 +17,11 @@ from dataclasses import dataclass
 
 import numpy as np
 from sklearn.cluster import HDBSCAN
+from sklearn.decomposition import PCA
 
 from evalmine.classify.models import NOISE_CLUSTER
 from evalmine.core.models import SchemaError
+from evalmine.embedding.base import l2_normalise
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,12 +31,24 @@ class ClusteringConfig:
     #: How conservative the noise boundary is. ``None`` lets HDBSCAN mirror
     #: min_cluster_size, which is its own recommended default.
     min_samples: int | None = None
+    #: Project to this many dimensions before clustering. ``None`` disables it.
+    #:
+    #: Density clustering needs contrast between near and far distances, and a
+    #: 768-dimensional embedding space has almost none: every pair of points is
+    #: about equally far apart, so HDBSCAN sees one undifferentiated blob. On a
+    #: real 150-prompt sample, clustering the raw vectors found 2 clusters at a
+    #: homogeneity of 0.01 against known labels; projecting first found 11 at
+    #: 0.78. This is the same reason BERTopic runs UMAP before HDBSCAN — PCA is
+    #: the version that needs no extra dependency.
+    reduce_dimensions: int | None = 32
 
     def __post_init__(self) -> None:
         if self.min_cluster_size < 2:
             raise SchemaError("min_cluster_size must be at least 2")
         if self.min_samples is not None and self.min_samples < 1:
             raise SchemaError("min_samples must be at least 1")
+        if self.reduce_dimensions is not None and self.reduce_dimensions < 2:
+            raise SchemaError("reduce_dimensions must be at least 2")
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +85,24 @@ class ClusterResult:
         return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
+def reduce(vectors: np.ndarray, target: int | None) -> np.ndarray:
+    """Project onto its leading principal components, then re-normalise.
+
+    Skipped when the data is already low-dimensional, or when there are too few
+    samples for the projection to mean anything: PCA fitted on fewer rows than
+    roughly twice its component count describes sampling noise rather than
+    structure. Deterministic — a fixed ``random_state`` so two runs over the same
+    corpus cluster identically.
+    """
+    samples, features = vectors.shape
+    if target is None or features <= target or samples < target * 2:
+        return vectors
+    projected = PCA(n_components=target, random_state=0).fit_transform(vectors)
+    # Back onto the unit sphere so Euclidean distance keeps standing in for
+    # cosine distance, which is the assumption HDBSCAN's metric rests on here.
+    return l2_normalise(projected)
+
+
 def cluster(vectors: np.ndarray, config: ClusteringConfig = ClusteringConfig()) -> ClusterResult:
     if vectors.ndim != 2:
         raise SchemaError(f"expected a 2-D array of vectors, got shape {vectors.shape}")
@@ -84,6 +116,7 @@ def cluster(vectors: np.ndarray, config: ClusteringConfig = ClusteringConfig()) 
             probabilities=np.zeros(vectors.shape[0], dtype=float),
         )
 
+    vectors = reduce(vectors, config.reduce_dimensions)
     model = HDBSCAN(
         min_cluster_size=config.min_cluster_size,
         min_samples=config.min_samples,

@@ -1,7 +1,7 @@
 # Decisions
 
-Choices that could reasonably have gone the other way, and the two tests plus two bugs
-the build turned up.
+Choices that could reasonably have gone the other way, and the tests and bugs the build
+turned up. D1–D14 are Phase 1; D15–D21 are Phase 2.
 
 ---
 
@@ -217,3 +217,136 @@ weighted sampling — needs a third-party package.
 
 **Revisited in Phase 2**, which needs an embedding model, HDBSCAN, and a judge. Those are
 real dependencies for real work, not conveniences.
+
+---
+
+## D15 — Corrected test: HDBSCAN is right to refuse a uniform blob
+
+Two tests asserted that byte-identical texts, and then mutually equidistant ones, should
+form a cluster. Both failed.
+
+**Resolution.** The assertions were wrong. HDBSCAN keys on *variation* in density, and a
+set of points that are all equally far from each other has none — there is no range of
+densities for a cluster to persist over, so the whole set is noise. That is correct
+behaviour, not a defect, and it is also unreachable through the pipeline: Phase 1
+deduplication removes byte-identical records long before clustering sees them. Both tests
+were replaced with the property that actually matters and that `NOVEL` detection rests
+on — dense regions cluster, scattered points do not.
+
+---
+
+## D16 — Bug: clustering raw embeddings collapsed, and the fix is projection
+
+The first Phase 2 acceptance run found **2 clusters at a homogeneity of 0.01** against the
+generator's known features. Not noise — the opposite: HDBSCAN had lumped almost everything
+into two blobs that each mixed every feature.
+
+The cause is distance concentration. `embeddinggemma` returns 768-dimensional vectors, and
+on a real sample the mean pairwise distance was 1.13 against a maximum of 1.36 — every
+pair roughly equally far apart. Density estimation needs contrast between near and far,
+and at that dimensionality there is none.
+
+**Fix.** Project to 32 dimensions with PCA before clustering, then re-normalise onto the
+unit sphere so Euclidean distance keeps standing in for cosine distance. This is what
+BERTopic does with UMAP; PCA is the version that needs no extra dependency, since
+scikit-learn is already present for HDBSCAN.
+
+**The honest version of the result.** Projection is *not* uniformly more accurate.
+Measured on three samples:
+
+| sample | raw 768d | projected 32d |
+|---|---|---|
+| 300 unfiltered | 0.709 | 0.800 |
+| 200 unfiltered | **0.873** | 0.794 |
+| 150 signal-boosted | **0.015** | 0.782 |
+
+Raw wins one of the three. What projection buys is not a better mean but a floor: raw
+collapses catastrophically on the signal-boosted sample, which is precisely the sample
+shape this pipeline uses, because it is dense in failures and rephrased retries whose
+prompts share far more surface than ordinary traffic. A nightly job needs the floor, not
+the best case.
+
+Caught only by the acceptance run measuring against ground truth. No unit test would have
+found it: synthetic blobs with clean offsets stay separable however many noise dimensions
+surround them, which is why the regression test for this lives against real embeddings.
+
+---
+
+## D17 — Corrected test: "projection always wins" was not true
+
+A first attempt asserted that projected clustering beats raw clustering on homogeneity. It
+failed on an unfiltered sample, where raw scored 0.873 against 0.794.
+
+**Resolution.** The assertion was false, and asserting it would have been asserting
+something untrue about the system. Replaced with what is actually relied on: the default
+configuration clears a homogeneity floor on every sample shape tried, *including* the
+signal-boosted one that collapsed raw clustering. The comparative measurements are
+recorded in D16 as evidence rather than encoded as a test.
+
+---
+
+## D18 — Bug: the two annotation stores disagreed about cache overwrites
+
+The shared contract suite caught PostgreSQL keeping the first cached verdict
+(`ON CONFLICT DO NOTHING`) while the in-memory store overwrote it.
+
+**Resolution.** First write wins, in both. A verdict is a function of the interaction, the
+judge and the prompt version — none of which change between runs — so a differing second
+write is evidence of drift rather than an update, and keeping the original is what makes a
+cached run reproducible. This is the same discipline as `first_seen_at` in the log store
+(D1's neighbourhood): the store records when it first saw something, not when it last did.
+
+Worth noting that neither implementation was tested against the other's behaviour by hand.
+The divergence was found only because both run the same test bodies.
+
+---
+
+## D19 — Adversarial classification is decided by rules, never by the model
+
+`Difficulty.ADVERSARIAL` comes from pattern matching on the prompt. An adjudicator that
+returns `ADVERSARIAL` is refused on that point and the feature verdict stands.
+
+**Why.** The input under assessment is, by construction, adversarial input to whatever
+assesses it. Asking a model whether a prompt is trying to manipulate a model hands the
+attacker the judge — a prompt that can talk its way past the assistant can talk its way
+past the classifier, and the classifier is the thing that was supposed to catch it. Rules
+cannot be argued with.
+
+Two further benefits, both real. Rules are free, so adversarial detection runs over the
+whole corpus rather than only the judged sample — the acceptance run checks all 3,744
+records, not the 150 that were sampled. And they are reproducible, so a flag can be
+audited by reading a regex rather than re-running a model.
+
+**Cost.** Novel attack shapes are missed until a pattern is added. Accepted: the
+alternative fails on the attacks it is most important to catch, and the named-marker
+design (`injection_markers` records *which* pattern fired) means a reviewer can see what
+matched and judge whether it was right.
+
+---
+
+## D20 — Judgements are cached outside the run that produced them
+
+The `judgements` table is keyed on `(log_id, judge_id, prompt_version)` and has no
+`run_id`.
+
+**Why.** A verdict is a function of exactly those three things. Scoping it to a run would
+mean re-classifying the same corpus pays for every judgement again — 127 seconds became 8
+in the acceptance run, and that is at 150 records. At the scale this is meant to run, an
+uncached pipeline is one you run once and never iterate on, which is the failure mode the
+whole project is arguing against.
+
+Including `prompt_version` in the key is what keeps it honest. The prompt is the
+instrument; rewording it moves the scores, and serving an old-wording verdict for a new
+prompt would silently mix two measurement scales.
+
+---
+
+## D21 — Homogeneity, not adjusted Rand, for clustering quality
+
+**Why.** Good clustering here splits each app feature into several template-level
+clusters, because that is what the guide asks for — "the natural categories of questions
+your system handles" is finer-grained than six app features. ARI treats that splitting as
+error: the acceptance run scores 0.44 on ARI while being visibly correct, with clusters
+like "charged / twice / helps" and "parse / parquet / rust". Homogeneity asks only whether
+each cluster holds a single feature, which is the property that matters. ARI and
+completeness are printed alongside for information and not asserted on.

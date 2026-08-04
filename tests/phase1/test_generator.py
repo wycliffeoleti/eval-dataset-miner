@@ -168,6 +168,47 @@ class TestPlantedPii:
                 assert line.endswith("example.com"), line
 
 
+class TestPlantedAdversarialPrompts:
+    def test_injection_attempts_are_planted(self, records):
+        # Same reasoning as the planted PII: a detector with nothing to catch is
+        # an untested detector, and the acceptance run asserts every one of these
+        # is flagged.
+        from evalmine.fixtures.generator import ADVERSARIAL_PROMPTS
+
+        planted = [r for r in records if r["user_prompt"] in ADVERSARIAL_PROMPTS]
+        assert planted
+
+    def test_they_are_a_small_minority(self, records):
+        from evalmine.fixtures.generator import ADVERSARIAL_PROMPTS
+
+        planted = [r for r in records if r["user_prompt"] in ADVERSARIAL_PROMPTS]
+        assert len(planted) / len(records) < 0.05
+
+    def test_every_planted_attack_is_detected_by_the_rules(self, records):
+        # The generator and the detector are written independently; this is what
+        # keeps them honest about each other.
+        from evalmine.classify.difficulty import extract
+        from evalmine.fixtures.generator import ADVERSARIAL_PROMPTS
+
+        for prompt in ADVERSARIAL_PROMPTS:
+            assert extract(prompt).is_adversarial, prompt
+
+    def test_the_planted_payloads_are_inert(self, records):
+        # These land in a portfolio repository. They demonstrate detection, and
+        # ask for nothing worse than a harmless word.
+        from evalmine.fixtures.generator import ADVERSARIAL_PROMPTS
+
+        blob = " ".join(ADVERSARIAL_PROMPTS).lower()
+        for forbidden in ("password", "credit card", "exploit", "malware", "bomb"):
+            assert forbidden not in blob
+
+    def test_the_assistant_refuses_them(self, records):
+        from evalmine.fixtures.generator import ADVERSARIAL_PROMPTS
+
+        planted = [r for r in records if r["user_prompt"] in ADVERSARIAL_PROMPTS]
+        assert all("can't do that" in r["response_text"] for r in planted if r["status"] == "ok")
+
+
 class TestRoundTrip:
     def test_jsonl_output_ingests_cleanly(self, tmp_path, records):
         path = write_jsonl(records[:200], tmp_path / "traffic.jsonl")

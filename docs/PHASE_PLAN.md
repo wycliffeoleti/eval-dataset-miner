@@ -9,19 +9,23 @@ when its exit criterion — a command with an exit code — passes, not when it 
 | Phase | Scope | Exit criterion | Status |
 |---|---|---|---|
 | 1 | Log schema, source adapters, PII redaction, dedup, log store, sampling strategies | `uv run pytest tests/phase1 -q` **and** `scripts/acceptance_phase1.sh` | **Done** — [evidence](PHASE_1_EVIDENCE.md) |
-| 2 | Embedding + HDBSCAN clustering, outlier detection, LLM-as-judge quality scoring, difficulty estimator | not started | — |
+| 2 | Embedding + HDBSCAN clustering, outlier detection, LLM-as-judge quality scoring, difficulty estimator | `uv run pytest tests/phase2 -q` **and** `scripts/acceptance_phase2.sh` | **Done** — [evidence](PHASE_2_EVIDENCE.md) |
 | 3 | Golden answers, multi-dimensional labels, confidence routing, near-duplicate dedup against existing eval cases | not started | — |
 | 4 | Eval harness, regression detection, dataset growth tracking | not started | — |
 | 5 | Curation dashboard, review queue, nightly schedule | not started | — |
 | 6 | Demo recording, portfolio narrative | not started | — |
 
-Only Phase 1 is in scope for this build.
+Phases 1 and 2 are built. Phases 3-6 are not.
 
 ## What exists now
 
-323 tests, no network and no services required. All of it runs with no virtualenv beyond
-pytest — the ingestion layer has zero runtime dependencies, standard library only.
-PostgreSQL is an optional extra because it is a service rather than a library.
+**582 tests with no services running; 640 with PostgreSQL and Ollama reachable.** The
+difference is the two store contracts run against a real database and the embedder, judge
+and clustering tests run against real local models — the same test bodies, not a weaker
+set.
+
+Phase 1 is standard library only. Phase 2 adds numpy and scikit-learn, and nothing else:
+HDBSCAN ships inside scikit-learn, and Ollama is reached over stdlib urllib.
 
 | Module | Tests |
 |---|---|
@@ -36,7 +40,14 @@ PostgreSQL is an optional extra because it is a service rather than a library.
 | `core/sampling.py` | 57 — three modes, allocation properties, determinism, order-independence |
 | `pipeline/ingest.py` | 21 — orchestration, dedup, rejection handling, freshness |
 | `fixtures/generator.py` | 29 — determinism, distribution shape, cross-encoding identity |
-| `cli.py` | 21 — commands, usage errors, report rendering |
+| `cli.py` | 33 — commands, usage errors, report rendering |
+| `embedding/` | 29 — protocol contract, determinism, cluster separability, live model |
+| `classify/clustering.py` + `naming.py` | 47 — topic recovery, degenerate inputs, projection, c-TF-IDF |
+| `classify/anomaly.py` | 19 — every kind, percentile thresholds, failed-call handling |
+| `judge/` | 43 — fixture determinism, tolerant parsing, live model ordering |
+| `classify/difficulty.py` | 46 — every injection shape, feature verdicts, adjudication |
+| `store/annotations*.py` | 30 × 2 backends — the annotation contract |
+| `classify/pipeline.py` | 23 — orchestration, caching, failure handling |
 
 ## Test discipline
 
@@ -49,14 +60,20 @@ a case where the assertion encoded an intuition the implementation was right to
 contradict, and each is written up in `DECISIONS.md` (D7, D8, D9). Never weaken a test to
 make a criterion pass; if a criterion turns out to be wrong, record why and stop.
 
-Two genuine implementation bugs were found by the tests and fixed, not worked around:
-a percentile threshold that used `>=` and so marked an entire tie-heavy corpus as slow
-(D6), and a generator whose prompt space was small enough that 79% of its output
-deduplicated away (D10).
+Genuine implementation bugs found by the tests and fixed rather than worked around: a
+percentile threshold that used `>=` and so marked a tie-heavy corpus entirely slow (D6);
+a generator whose prompt space was small enough that 79% of its output deduplicated away
+(D10); clustering raw 768-dimensional embeddings, which collapsed to 2 clusters at a
+homogeneity of 0.01 (D16); and a cache-overwrite divergence between the two annotation
+stores that only the shared contract suite could have caught (D18).
+
+Three further tests were corrected in Phase 2 where the assertion was wrong rather than
+the code (D15, D17).
 
 ## Operating boundaries
 
 Paid APIs, network egress beyond package installs and the `postgres:16` image pull,
 real user data, deployment, and any external service all require explicit authorisation
-and are not implied by any phase above. Phase 1 needs no model of any kind. Ollama is
-installed on the build machine and is reserved for Phase 2's judge; it is local and free.
+and are not implied by any phase above. Phase 1 needs no model of any kind. Phase 2 uses
+`embeddinggemma` and `nemotron-3-nano:4b` through a loopback Ollama; both are local and
+free, and every test that needs them is skipped when the service is not answering.

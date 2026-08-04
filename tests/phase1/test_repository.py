@@ -49,7 +49,9 @@ def repository(request):
 
     apply_migrations(DSN)
     with psycopg.connect(DSN, autocommit=True) as connection:
-        connection.execute("TRUNCATE interaction_logs")
+        # CASCADE because Phase 2's annotations table references this one by
+        # foreign key. Without it PostgreSQL refuses the truncate outright.
+        connection.execute("TRUNCATE interaction_logs CASCADE")
     return PostgresLogRepository(DSN)
 
 

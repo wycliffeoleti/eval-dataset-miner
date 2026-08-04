@@ -1,7 +1,8 @@
 # Project guide matrix
 
-Every requirement in the BASWE Project 13 build guide, and its status here. Phase 1 is
-built; Phases 2–6 are not, and are listed so the boundary is explicit rather than implied.
+Every requirement in the BASWE Project 13 build guide, and its status here. Phases 1 and 2
+are built; Phases 3–6 are not, and are listed so the boundary is explicit rather than
+implied.
 
 Legend: **Done** — built and covered by a test or an acceptance check.
 **Not built** — out of scope for this build.
@@ -40,14 +41,35 @@ a model download to a layer that currently has zero runtime dependencies, and th
 structured identifiers regex catches — addresses, cards, keys, tokens — are what actually
 leaks into prompts. Names and places are the next increment, not this one.
 
-## Phases 2–6 — not built
+## Phase 2 — The interaction classifier
+
+| # | Requirement | Status | Where |
+|---|---|---|---|
+| 1 | Embed all sampled prompts and cluster them using HDBSCAN | Done | `embedding/`, `classify/clustering.py` |
+| 1 | Name each cluster based on representative examples | Done | `classify/naming.py` — c-TF-IDF, no LLM, no stopword list |
+| 1 | Track cluster sizes to understand traffic distribution | Done | `ClusterResult.sizes()`, `cluster_table` |
+| 2 | Flag prompts that don't cluster well (novel requests) | Done | `NOVEL` from HDBSCAN noise |
+| 2 | Flag responses with low confidence scores | Done | `LOW_CONFIDENCE` from cluster membership probability |
+| 2 | Flag users who immediately retried with a rephrased question | Done | `REPHRASE_RETRY` from `feedback.retry_of` |
+| 2 | Flag unusually long or short responses | Done | Population percentiles; failed calls excluded from the distribution |
+| 2 | Flag responses that triggered content filters | Done | `CONTENT_FILTERED` |
+| 3 | LLM-as-judge: helpful, accurate, complete | Done | `judge/ollama.py` — three dimensions plus an overall score |
+| 3 | Assign a quality score 1–5 | Done | 150/150 judged live, all in range, all with rationales |
+| 3 | High quality → positive cases, low quality → negative cases | Done | `Polarity`; 3 is deliberately neither |
+| 4 | Difficulty: simple / moderate / hard / adversarial | Done | `classify/difficulty.py` — features first, model for the middle |
+| 4 | Difficulty labels help balance the eval dataset | Done | `by difficulty` in the run summary; filterable in the store |
+
+### Deliberate deviation: adversarial is not model-judged
+
+The guide groups adversarial with the other difficulty levels, which reads as one
+classification call. Here it is decided by rules and an adjudicator returning
+`ADVERSARIAL` is refused. Asking a model whether a prompt is manipulating a model hands
+the attacker the judge. Reasoning and cost in `DECISIONS.md` D19.
+
+## Phases 3–6 — not built
 
 | Phase | Requirement | Status |
 |---|---|---|
-| 2 | Embed prompts, cluster with HDBSCAN, name clusters, track sizes | Not built |
-| 2 | Identify edge cases: poor-clustering prompts, low confidence, rephrase retries, unusual lengths, filtered responses | Not built |
-| 2 | LLM-as-judge quality score 1–5; positive and negative test cases | Not built |
-| 2 | Difficulty estimator: simple / moderate / hard / adversarial | Not built |
 | 3 | Golden answers with chain-of-thought; rubrics for subjective questions | Not built |
 | 3 | Multi-dimensional labels: expected quality, expected behaviour, required and forbidden assertions | Not built |
 | 3 | Confidence-based routing to a human review queue | Not built |
@@ -66,9 +88,18 @@ partial indexes, and `ON CONFLICT DO NOTHING` — and because the repository sit
 protocol with two implementations already, so a ClickHouse store is a third
 implementation of a tested contract rather than a rewrite.
 
-**No LLM in Phase 1.** The guide's tech-stack table lists GPT-4o or Claude Sonnet for
-"labelling and quality assessment". That is Phase 2 and 3 work; Phase 1 needs no model.
-When it is needed, the judge will run against a local Ollama, not a paid API.
+**Local models, not GPT-4o.** The guide's tech-stack table lists GPT-4o or Claude Sonnet
+for "labelling and quality assessment". Phase 2 uses `embeddinggemma` and
+`nemotron-3-nano:4b` through a loopback Ollama — free, local, and chosen by measurement:
+the 4B judge answers in ~5s with clean JSON, where a 9B reasoning model spent its whole
+token budget thinking and returned nothing. A stronger judge would score more reliably;
+that is a real cost of this deviation and it is the reason every verdict records the
+`judge_id` that produced it.
+
+**scikit-learn only, no separate HDBSCAN or UMAP.** The guide lists "scikit-learn +
+HDBSCAN". HDBSCAN has shipped inside scikit-learn since 1.3, so one package covers it.
+Dimensionality reduction before clustering is done with PCA rather than UMAP for the same
+reason — no new dependency (D16).
 
 **Traffic is generated.** There is no production system behind this project. The
 generator is seeded and deterministic, and every record carries `synthetic: true` in a
