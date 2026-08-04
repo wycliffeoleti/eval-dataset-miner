@@ -1,6 +1,7 @@
 # Blocked
 
-Nothing is blocked. Phases 1 through 5 are complete and all ten exit criteria pass.
+Nothing is blocked. All six phases are complete; ten exit criteria pass, and the Phase 6
+recording is Wycliffe's to make from `docs/DEMO_RUNBOOK.md`.
 
 ## Things that would need authorisation before anyone starts them
 
@@ -42,6 +43,10 @@ These are honest gaps, not blockers.
 - **91% of the generated corpus classifies as `simple`.** A property of the templates, not
   of the estimator; real traffic would spread wider. Flagged because it is the one number
   in the Phase 2 evidence that flatters the system.
+- **There is no auto-label accuracy figure**, deliberately. No ground truth exists for
+  label correctness, and a gold set labelled by the same person who built the pipeline
+  would measure consistency rather than accuracy. `NARRATIVE.md` says so where a reader
+  will see it.
 - **One human, two reviewer names.** `ada` and `grace` are identities in an acceptance
   script. The multi-reviewer path and the κ maths are real and exercised; the reviewers are
   not, so the agreement figure demonstrates the metric rather than measuring a team.

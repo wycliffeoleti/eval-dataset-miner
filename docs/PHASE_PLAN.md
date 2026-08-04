@@ -13,9 +13,10 @@ when its exit criterion — a command with an exit code — passes, not when it 
 | 3 | Golden answers, multi-dimensional labels, confidence routing, near-duplicate dedup against existing eval cases | `uv run pytest tests/phase3 -q` **and** `scripts/acceptance_phase3.sh` | **Done** — [evidence](PHASE_3_EVIDENCE.md) |
 | 4 | Eval harness, regression detection, dataset growth tracking | `uv run pytest tests/phase4 -q` **and** `scripts/acceptance_phase4.sh` | **Done** — [evidence](PHASE_4_EVIDENCE.md) |
 | 5 | Curation dashboard, review queue, nightly schedule | `uv run pytest tests/phase5 -q` **and** `scripts/acceptance_phase5.sh` | **Done** — [evidence](PHASE_5_EVIDENCE.md) |
-| 6 | Demo recording, portfolio narrative | not started | — |
+| 6 | Demo runbook, portfolio narrative | timed runbook under 4 minutes; every claim traced to a script | **Done** — recording is Wycliffe's |
 
-Phases 1 through 5 are built. Phase 6 is the demo recording and narrative.
+All six phases are built. The Phase 6 recording itself is Wycliffe's to make; the runbook, the
+setup script and the narrative are here.
 
 ## What exists now
 

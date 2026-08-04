@@ -1,8 +1,8 @@
 # Project guide matrix
 
-Every requirement in the BASWE Project 13 build guide, and its status here. Phases 1
-through 5 are built. Phase 6 is the demo recording and portfolio narrative, which is
-Wycliffe's to make.
+Every requirement in the BASWE Project 13 build guide, and its status here. All six phases
+are built. The Phase 6 recording is Wycliffe's to make; everything needed to make it is in
+the repository.
 
 Legend: **Done** — built and covered by a test or an acceptance check.
 **Not built** — out of scope for this build.
@@ -143,11 +143,32 @@ for the clock, so a cron container would have made the one part that could break
 morning the one part never exercised. The acceptance run executes the job directly, twice,
 to prove the second night adds nothing.
 
-## Phase 6 — not built
+## Phase 6 — Polish for portfolio
 
-| Phase | Requirement | Status |
-|---|---|---|
-| 6 | Demo recording, portfolio narrative | Not built — the recording is Wycliffe's |
+| # | Requirement | Status | Where |
+|---|---|---|---|
+| 1 | Demo showing logs being processed | Done | `DEMO_RUNBOOK.md` 0:25 — `evalmine stats`, 3,744 records, 339 PII hits removed |
+| 1 | …clustering revealing interaction patterns | Done | 0:55 — ten named clusters nobody specified, plus 40% novel |
+| 1 | …auto-labeling generating test cases | Done | 1:35 — 30 cases, and a case the pipeline refused to sign off |
+| 1 | …the eval runner catching a regression | Done | 2:45 — same model twice is clean, a different model shows 2 regressions and 1 fix |
+| 1 | …dataset growth over time | Done | 3:30 — `evalmine growth`, then the one-line nightly command |
+| 1 | Under 4 minutes | Done | Every command returns in under a second; the budget is narration |
+| 2 | Portfolio narrative, self-growing as the headline | Done | `NARRATIVE.md` |
+| 2 | "X test cases across Y categories with Z% auto-label accuracy" | **Deliberately not claimed** | See below |
+
+### The claim I did not make
+
+The brief's suggested framing ends "…with Z% auto-label accuracy". There is no ground truth
+here for whether a label is *correct*, so any such figure would be invented. A gold set I
+labelled myself, to grade a pipeline I built, would measure my own consistency rather than
+the pipeline's accuracy.
+
+`NARRATIVE.md` leads instead with the figures that **do** have ground truth — 48 of 48
+planted prompt-injections caught with zero false positives, clustering homogeneity 0.77
+against known feature labels, a measured zero false-positive rate for the regression
+detector — and states plainly what is not measured. A checkable claim is worth more in an
+interview than a larger unverifiable one, and the section listing what is *not* measured is
+the part most likely to earn trust.
 
 ## Deviations from the guide
 
