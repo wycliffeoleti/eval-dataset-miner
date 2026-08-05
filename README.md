@@ -427,3 +427,12 @@ corrected rather than the code softened, are in [`docs/DECISIONS.md`](docs/DECIS
 | `evalmine/fixtures/` | seeded traffic generator |
 | `migrations/` | log store schema |
 | `docs/` | phase plan, evidence, decisions, guide matrix |
+
+## License
+
+MIT — see [`LICENSE`](LICENSE). Use it, fork it, take the ideas.
+
+The runtime dependencies are permissively licensed too: numpy and scikit-learn are
+BSD-3-Clause. The two optional extras are `psycopg` (LGPL-3.0, used as an ordinary
+imported dependency, which does not affect this project's licence) and `streamlit`
+(Apache-2.0). The core ingestion layer has no third-party runtime dependencies at all.

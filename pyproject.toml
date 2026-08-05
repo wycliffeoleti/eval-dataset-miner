@@ -2,7 +2,19 @@
 name = "eval-dataset-miner"
 version = "0.1.0"
 description = "Mines production LLM logs into a growing, production-representative eval dataset."
+readme = "README.md"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Wycliffe Oleti", email = "wycliffeoletiai@gmail.com" }]
+keywords = ["llm", "evaluation", "eval-dataset", "observability", "mlops"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 # The ingestion layer is standard library only: schema, redaction, adapters,
 # sampling and dedup need no third-party code. Phase 2 adds clustering, which
 # genuinely needs numeric code: HDBSCAN ships inside scikit-learn >= 1.3, so one
