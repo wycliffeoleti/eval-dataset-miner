@@ -1,12 +1,9 @@
-# eval-dataset-miner
+# Eval Dataset Miner: turn AI logs into repeatable tests
 
-Turns production LLM logs into a growing, production-representative eval dataset.
+The questions people ask an AI system change, so a fixed test set gets old. This pipeline reads the logs, removes personal data, picks and groups the interesting cases, labels them, and checks new model versions against them.
 
-The hard part of LLM evaluation is not the harness, it is the dataset. Hand-curated
-golden sets go stale the moment traffic shifts, and the interactions worth testing —
-the ambiguous ones, the ones the user rephrased three times, the ones that tripped a
-content filter — are exactly the ones nobody thinks to write down. This project treats
-the eval dataset as a *data supply problem*: mine what already happened.
+**Results on generated data:** 48 of 48 planted prompt injections found without a false alarm, and no duplicates when the same 5,000 records are read again.
+More: [ingestion evidence](docs/PHASE_1_EVIDENCE.md), [prompt injection evidence](docs/PHASE_2_EVIDENCE.md), [run the demo](docs/DEMO_RUNBOOK.md).
 
 > **Scope.** A local engineering project built against the BASWE Project 13 blueprint.
 > There is no production deployment, no real users, and no external traffic. The corpus
